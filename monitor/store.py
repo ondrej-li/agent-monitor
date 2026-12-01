@@ -540,6 +540,8 @@ class Store:
             "ideas_new": 0,
             "digest_path": "",
             "error": "",
+            "degraded": False,
+            "error_note": "",
         }
         _write_json(self.runs_dir / f"{run_id}.json", record)
         return run_id
@@ -556,6 +558,8 @@ class Store:
             "error",
             "provider",
             "model",
+            "degraded",
+            "error_note",
         ):
             if key in fields:
                 record[key] = fields[key]

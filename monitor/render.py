@@ -757,7 +757,10 @@ def _runs_table(runs: list[dict]) -> str:
     rows = []
     for run in runs:
         status = run.get("status") or ""
+        degraded = bool(run.get("degraded"))
         pill_class = {"ok": "ok", "error": "err", "running": "warn"}.get(status, "")
+        if degraded and status == "ok":
+            pill_class = "warn"
         duration = ""
         if run.get("finished_at") and run.get("started_at"):
             try:
@@ -767,15 +770,16 @@ def _runs_table(runs: list[dict]) -> str:
             except ValueError:
                 duration = ""
         started = (run.get("started_at") or "")[:16].replace("T", " ")
+        note = str(run.get("error") or "")
+        if not note and run.get("degraded"):
+            note = str(run.get("error_note") or "")
         error = (
-            f'<div class="muted" style="margin-top:4px">{esc(str(run.get("error"))[:200])}</div>'
-            if run.get("error")
-            else ""
+            f'<div class="muted" style="margin-top:4px">{esc(note[:200])}</div>' if note else ""
         )
         rows.append(
             "<tr>"
             f"<td>{esc(started)}</td>"
-            f'<td><span class="pill {pill_class}">{esc(status)}</span>{error}</td>'
+            f'<td><span class="pill {pill_class}">{esc("degraded" if degraded else status)}</span>{error}</td>'
             f'<td>{esc(run.get("provider") or "")}<div class="muted">{esc(run.get("model") or "")}</div></td>'
             f'<td>{esc(run.get("items_new") or 0)} new<br><span class="muted">'
             f'{esc(run.get("items_changed") or 0)} changed</span></td>'

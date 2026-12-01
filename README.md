@@ -26,9 +26,11 @@ the only network calls are to `gh`, your mail host and the model you choose.
   run, and new ideas are checked against the ledger, so the same suggestion is never made
   twice (including close paraphrases).
 - **Light and dark themes**, following the OS by default, with a per-browser toggle.
-- **Resilient runs** — if the model is unavailable you still get a deterministic summary
-  marked "degraded"; a run lock prevents overlapping digests; email failures don't lose
-  the briefing.
+- **Resilient runs** — retired models self-heal (the CLI falls back to a current alias,
+  the API looks up the newest available model), rate limits and network blips are retried,
+  and if a model is still unavailable you get a deterministic summary clearly marked
+  "degraded" in History. A run lock prevents overlapping digests; email failures don't
+  lose the briefing.
 
 ![History with attention points and ideas](docs/screenshots/history-dark.png)
 
@@ -82,6 +84,7 @@ real account is needed to see the UI.
 | `status` | Recent runs with counts and errors. |
 | `test-email` | Send a delivery test. |
 | `test-notification` | Show a macOS notification so you can check permissions. |
+| `llm-check` | Round-trip the model, print the provider/model that answered and credential expiry. |
 
 ## How a run works
 
@@ -128,8 +131,9 @@ priority_repos = ["you/main-project"]
 
 [llm]
 provider = "anthropic"           # anthropic | openai | deepseek | gemini | openrouter | claude_cli
-model = "claude-sonnet-4-5"
+model = "claude-sonnet-5-5"      # or "" to use the provider default
 fallback_provider = "claude_cli"
+claude_cli_model = "sonnet"      # CLI alias: follows the current Sonnet
 claude_cli_timeout = 600         # the CLI is slower than an API call
 
 [email]
@@ -228,9 +232,16 @@ Logs: `logs/digest.*.log`, `logs/server.*.log`, `logs/run.log`.
 
 - Start with `doctor` — it checks config, `gh` auth, store, LLM key, mail reachability,
   dashboard and launchd.
+- **Run went "degraded"?** That means every model failed and you got the deterministic
+  summary. Run `agent-monitor llm-check` — it prints which provider answered, which model
+  it actually resolved to, and when the CLI credential expires.
+- **Models get retired.** That is what happened to `claude-sonnet-4-5` on 2026-11-30.
+  Keep `llm.model` empty or current, and set `claude_cli_model = "sonnet"` (an alias the
+  CLI keeps pointing at the latest Sonnet). When a model does disappear, the CLI retries
+  with the alias and the API discovers a replacement automatically.
 - **Claude subscription sign-in expires.** For unattended runs add `ANTHROPIC_API_KEY` or
   run `claude setup-token`. Until then `fallback_provider = "claude_cli"` keeps working
-  while the CLI is signed in.
+  while the CLI is signed in; `doctor` warns when the credential is within three days.
 - Chat replies and digests are slow on the CLI provider (one model call each). An API key
   brings them to seconds.
 - `status` shows recent runs, including email errors.

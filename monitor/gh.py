@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -26,18 +27,49 @@ class GhError(RuntimeError):
     """Raised when a gh invocation fails."""
 
 
+# GitHub throttles bursts and the network drops out; both are worth retrying.
+TRANSIENT_HINTS = (
+    "rate limit",
+    "check your internet connection",
+    "timeout",
+    "timed out",
+    "temporarily",
+    "502",
+    "503",
+    "504",
+    "connection reset",
+    "connection refused",
+    "tls handshake",
+)
+RETRY_DELAYS = (20, 60, 120)
+
+
 def _run(args: list[str], timeout: int = 120) -> str:
-    try:
-        proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
-    except FileNotFoundError as exc:
-        raise GhError("gh CLI is not installed") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise GhError(f"gh {' '.join(args[:3])} timed out after {timeout}s") from exc
-    if proc.returncode != 0:
+    attempts = len(RETRY_DELAYS) + 1
+    last: GhError | None = None
+    for attempt in range(attempts):
+        try:
+            proc = subprocess.run(
+                ["gh", *args], capture_output=True, text=True, timeout=timeout
+            )
+        except FileNotFoundError as exc:
+            raise GhError("gh CLI is not installed") from exc
+        except subprocess.TimeoutExpired as exc:
+            last = GhError(f"gh {' '.join(args[:3])} timed out after {timeout}s")
+            if attempt < len(RETRY_DELAYS):
+                time.sleep(RETRY_DELAYS[attempt])
+                continue
+            raise last from exc
+        if proc.returncode == 0:
+            return proc.stdout
         detail = (proc.stderr or proc.stdout or "").strip().splitlines()
         message = detail[-1] if detail else "unknown error"
-        raise GhError(f"gh {' '.join(args[:3])} failed: {message[:300]}")
-    return proc.stdout
+        last = GhError(f"gh {' '.join(args[:3])} failed: {message[:300]}")
+        transient = any(hint in message.lower() for hint in TRANSIENT_HINTS)
+        if not transient or attempt >= len(RETRY_DELAYS):
+            raise last
+        time.sleep(RETRY_DELAYS[attempt])
+    raise last or GhError("gh failed")
 
 
 def _json(args: list[str], timeout: int = 120):

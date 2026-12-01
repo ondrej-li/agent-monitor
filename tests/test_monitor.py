@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from monitor import chat, digest, notify, render, store  # noqa: E402
+from monitor import chat, digest, llm, notify, render, store  # noqa: E402
 
 
 class PromptParsingTests(unittest.TestCase):
@@ -390,6 +391,55 @@ class TopicTests(unittest.TestCase):
         self.assertEqual(html.count("thread=topic:action:"), 1)
         self.assertEqual(html.count("thread=idea:20260101T000000-123456"), 1)
         self.assertNotIn("Discuss", render.digest_body_html(digest, meta))
+
+
+class LlmResilienceTests(unittest.TestCase):
+    def _cfg(self, **llm_values):
+        from monitor import config as config_mod
+
+        return config_mod.Config(
+            config_mod.deep_merge(config_mod.DEFAULTS, {"llm": llm_values}), pathlib.Path(".")
+        )
+
+    def test_retired_model_messages_are_detected(self):
+        messages = [
+            "⚠ Claude Sonnet 4.5 was retired on November 30, 2026.",
+            "There's an issue with the selected model (claude-x). It may not exist.",
+            "model_not_found",
+            "The model is not available in your region",
+        ]
+        for message in messages:
+            self.assertTrue(
+                llm._looks_like(llm.LlmError(message), llm.MODEL_ERROR_HINTS), message
+            )
+
+    def test_ordinary_errors_are_not_model_errors(self):
+        for message in ["no API key for anthropic", "HTTP 500: internal error", "invalid json"]:
+            self.assertFalse(
+                llm._looks_like(llm.LlmError(message), llm.MODEL_ERROR_HINTS), message
+            )
+
+    def test_transient_errors_are_detected(self):
+        for message in ["HTTP 429: rate limit", "connection reset by peer", "HTTP 503"]:
+            self.assertTrue(
+                llm._looks_like(llm.LlmError(message), llm.TRANSIENT_HINTS), message
+            )
+
+    def test_cli_model_overrides_generic_model(self):
+        cfg = self._cfg(provider="claude_cli", model="claude-sonnet-4-5", claude_cli_model="sonnet")
+        self.assertEqual(llm.resolve(cfg)["model"], "sonnet")
+
+    def test_api_provider_uses_configured_model(self):
+        cfg = self._cfg(provider="anthropic", model="claude-sonnet-5-5")
+        self.assertEqual(llm.resolve(cfg)["model"], "claude-sonnet-5-5")
+
+    def test_empty_model_falls_back_to_provider_default(self):
+        cfg = self._cfg(provider="anthropic", model="")
+        self.assertTrue(llm.resolve(cfg)["model"])
+
+    def test_completion_is_string_like(self):
+        done = llm.Completion(text='{"a": 1}', provider="p", model="m")
+        self.assertEqual(json.loads(str(done)), {"a": 1})
 
 
 class NotificationTests(unittest.TestCase):

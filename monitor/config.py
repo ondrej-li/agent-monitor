@@ -43,6 +43,7 @@ DEFAULTS: dict[str, Any] = {
     "llm": {
         "provider": "anthropic",
         "model": "",
+        "claude_cli_model": "sonnet",
         "max_tokens": 4000,
         "temperature": 0.2,
         "timeout": 180,
@@ -52,7 +53,6 @@ DEFAULTS: dict[str, Any] = {
         "claude_cli_timeout": 600,
         "claude_cli_bin": "npx",
         "claude_cli_args": ["-y", "@anthropic-ai/claude-code@latest", "-p"],
-        "claude_cli_model": "",
     },
     "email": {
         "enabled": True,

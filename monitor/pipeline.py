@@ -86,9 +86,11 @@ def _run_once(
         system, user = digest_mod.build_prompt(cfg, context)
 
         degraded = False
+        errors: list[str] = []
         error_note = ""
         briefing = None
-        used_spec = spec
+        used_provider = ""
+        used_model = ""
         candidates = [provider or cfg.get("llm.provider")]
         fallback = cfg.get("llm.fallback_provider")
         if fallback and fallback not in candidates:
@@ -101,17 +103,25 @@ def _run_once(
                     f"({candidate_spec.get('model') or 'default'}) for the briefing ..."
                 )
                 report("think", f"Asking {candidate_spec['name']} for the briefing")
-                raw = llm.complete(cfg, system, user, provider=candidate)
-                briefing = digest_mod.normalize(digest_mod.parse_response(raw))
+                done = llm.complete(cfg, system, user, provider=candidate)
+                briefing = digest_mod.normalize(digest_mod.parse_response(done.text))
                 if not briefing["headline"]:
                     raise ValueError("empty headline from model")
-                used_spec = candidate_spec
+                used_provider = done.provider
+                used_model = done.model
+                if done.attempted:
+                    log(f"{candidate} answered with a fallback model after: {done.attempted}")
+                log(f"{done.provider} answered as {done.model or 'unknown model'}")
                 break
             except Exception as exc:  # noqa: BLE001 - try the next provider
-                error_note = f"{type(exc).__name__}: {exc}"
-                log(f"{candidate} failed: {error_note}")
+                note = f"{candidate}: {type(exc).__name__}: {exc}"
+                errors.append(note)
+                log(f"{candidate} failed: {note}")
+        error_note = "; ".join(errors)
         if briefing is None:
             degraded = True
+            used_provider = "none"
+            used_model = ""
             log("all models failed, falling back to a deterministic summary")
             briefing = digest_mod.fallback_digest(context)
         briefing = digest_mod.enforce_links(briefing, context)
@@ -160,8 +170,8 @@ def _run_once(
         meta = {
             "when": now,
             "prefix": cfg.get("email.subject_prefix") or "Secretary",
-            "provider": used_spec["name"],
-            "model": used_spec.get("model") or "",
+            "provider": used_provider,
+            "model": used_model,
             "duration_s": time.monotonic() - started,
             "counts": counts,
             "degraded": degraded,
@@ -212,8 +222,10 @@ def _run_once(
             ideas_new=added,
             digest_path=str(paths["json"]),
             error=email_error,
-            provider=used_spec["name"],
-            model=used_spec.get("model") or "",
+            provider=used_provider,
+            model=used_model,
+            degraded=degraded,
+            error_note=error_note,
         )
         state.set_state("last_success_at", now.isoformat())
         duration = time.monotonic() - started

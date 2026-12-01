@@ -56,8 +56,9 @@ commit_limit = 100
 
 [llm]
 provider = "anthropic"           # anthropic | openai | deepseek | gemini | openrouter | claude_cli
-model = "claude-sonnet-4-5"
+model = "claude-sonnet-5-5"      # or "" to use the provider default
 fallback_provider = "claude_cli" # used when the primary provider fails
+claude_cli_model = "sonnet"      # CLI alias: follows the current Sonnet
 max_tokens = 4000
 temperature = 0.2
 timeout = 180
@@ -208,6 +209,14 @@ def cmd_serve(cfg, args) -> int:
     return 0
 
 
+def _days_until(value: str) -> int | None:
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (when - datetime.now(when.tzinfo)).days
+
+
 def _check(ok: bool, label: str, detail: str = "") -> bool:
     mark = "✓" if ok else "✗"
     print(f" {mark} {label}" + (f" — {detail}" if detail else ""))
@@ -280,6 +289,28 @@ def cmd_doctor(cfg, args) -> int:
         failures += not _check(ok, "email", detail)
     else:
         failures += not _check(bool(cfg.get("email.smtp_host")), "email", f"smtp {cfg.get('email.smtp_host')}")
+
+    try:
+        runs = _state(cfg).runs(1)
+        if runs:
+            run = runs[0]
+            healthy = run.get("status") == "ok" and not run.get("degraded")
+            detail = f"{run.get('status')} · {run.get('provider') or '-'}/{run.get('model') or '-'}"
+            if run.get("degraded"):
+                detail += " · DEGRADED (deterministic summary)"
+            if run.get("degraded") and run.get("error_note"):
+                detail += f" · {run['error_note'][:120]}"
+            failures += not _check(healthy, "last run", detail)
+    except Exception as exc:  # noqa: BLE001
+        failures += not _check(False, "last run", str(exc))
+
+    expiry = _state(cfg).get_state("cli_credential_expires_at")
+    if expiry:
+        days = _days_until(expiry)
+        if days is None:
+            _check(True, "claude credential", expiry)
+        else:
+            failures += not _check(days > 3, "claude credential", f"expires {expiry[:10]} ({days}d)")
 
     port = cfg.get("general.port", 8787)
     try:
@@ -461,6 +492,37 @@ def cmd_render(cfg, args) -> int:
     return 0
 
 
+def cmd_llm_check(cfg, args) -> int:
+    provider = args.provider or cfg.get("llm.provider")
+    print(f"provider chain: {provider}" + (
+        f" -> {cfg.get('llm.fallback_provider')}" if cfg.get("llm.fallback_provider") else ""
+    ))
+    failures = 0
+    chain = [provider]
+    fallback = cfg.get("llm.fallback_provider")
+    if fallback and fallback not in chain:
+        chain.append(fallback)
+    for candidate in chain:
+        try:
+            result = llm.ping(cfg, provider=candidate)
+        except Exception as exc:  # noqa: BLE001 - reported, not raised
+            failures += 1
+            print(f"  ✗ {candidate}: {type(exc).__name__}: {exc}")
+            continue
+        print(
+            f"  ✓ {candidate}: {result['provider']} answered as {result['model'] or 'unknown'} "
+            f"in {result['seconds']}s"
+        )
+        if result.get("attempted"):
+            print(f"    fallback used after: {result['attempted']}")
+        expiry = llm.credential_expiry()
+        if expiry:
+            print(f"    CLI credential expires: {expiry}")
+            _state(cfg).set_state("cli_credential_expires_at", expiry)
+        return 0
+    return 1 if failures else 0
+
+
 def cmd_test_notification(cfg, args) -> int:
     sent, detail = notify.macos(
         "Secretary",
@@ -547,6 +609,10 @@ def build_parser() -> argparse.ArgumentParser:
     re_render = sub.add_parser("render", help="re-render a digest (latest by default)")
     re_render.add_argument("path", nargs="?")
     re_render.set_defaults(func=cmd_render)
+
+    llm_check = sub.add_parser("llm-check", help="round-trip the configured model and report it")
+    llm_check.add_argument("--provider", help="check a specific provider")
+    llm_check.set_defaults(func=cmd_llm_check)
 
     test_notification = sub.add_parser("test-notification", help="show a macOS notification")
     test_notification.set_defaults(func=cmd_test_notification)

@@ -358,8 +358,9 @@ def answer(cfg, thread: str, assistant_id: int, log=print) -> dict:
         errors = ""
         for candidate in candidates:
             try:
-                raw = llm.complete(cfg, system, user, provider=candidate)
-                used = llm.resolve(cfg, candidate)["name"]
+                done = llm.complete(cfg, system, user, provider=candidate)
+                raw = done.text
+                used = f"{done.provider}/{done.model or 'default'}"
                 break
             except Exception as exc:  # noqa: BLE001 - try the next provider
                 errors = f"{type(exc).__name__}: {exc}"
