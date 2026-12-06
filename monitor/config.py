@@ -23,6 +23,7 @@ DEFAULTS: dict[str, Any] = {
         "stale_after_days": 7,
         "stale_repo_days": 90,
         "project_history_days": 30,
+        "background_attention_limit": 2,
         "port": 8787,
     },
     "identity": {

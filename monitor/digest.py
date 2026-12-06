@@ -71,6 +71,8 @@ Rules:
 - focus_projects are the projects he has chosen to track; they are the spine of the
   briefing. Lead with them. Items outside those projects are background: mention them only
   when they need a decision or block a project, never as the headline.
+- Of the needs_you entries, at most {background_limit} may come from outside
+  focus_projects. If nothing in the projects needs him, say so with fewer entries.
 - needs_you: only things where he is the bottleneck — a review he owes, a stale PR of his,
   failing checks on his PR, an unanswered question, an item blocked on his decision.
   Keep each "why" under 140 characters. Max 6 entries. Prefer recent work: an item idle
@@ -174,7 +176,13 @@ def build_context(
         for item in board
         if item["key"] not in seen and item.get("idle_days", 0) >= stale_days
     ]
+    background_limit = int(cfg.get("general.background_attention_limit", 2))
+    project_repo_set = set(project_by_repo)
     fresh_idle = [item for item in idle_candidates if item["idle_days"] <= 45]
+    in_projects = [item for item in fresh_idle if item["repo"] in project_repo_set]
+    outside = [item for item in fresh_idle if item["repo"] not in project_repo_set]
+    outside.sort(key=lambda item: (item.get("priority", 1), -item["idle_days"]))
+    fresh_idle = in_projects + outside[:background_limit]
     fresh_idle.sort(key=lambda item: (item["priority"], -item["idle_days"]))
     ancient = [item for item in idle_candidates if item["idle_days"] > 45]
     parked: dict[str, dict] = {}
@@ -258,6 +266,7 @@ def build_prompt(cfg, context: dict) -> tuple[str, str]:
         login=identity["login"],
         bio=identity["bio"] or "(not provided)",
         domains=", ".join(str(domain) for domain in domains) if domains else "his stated areas of work",
+        background_limit=int(cfg.get("general.background_attention_limit", 2)),
     )
     payload = {key: value for key, value in context.items() if not key.startswith("_")}
     user = (
@@ -470,7 +479,12 @@ def fallback_digest(context: dict) -> dict:
                     "link": item.get("url", ""),
                 }
             )
+    background = 0
     for item in context["idle"]:
+        if not item.get("project"):
+            if background >= 2:
+                continue
+            background += 1
         needs.append(
             {
                 "title": f"{item['repo']}#{item['number']} has been idle {item['idle_days']}d",

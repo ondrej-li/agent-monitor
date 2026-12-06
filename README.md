@@ -120,6 +120,8 @@ run_times = ["08:00", "18:00"]
 lookback_hours = 36
 stale_after_days = 7
 stale_repo_days = 90
+project_history_days = 30        # how far back tracked project repos are read
+background_attention_limit = 2  # non-project items allowed in "needs you"
 port = 8787
 
 [identity]
