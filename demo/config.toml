@@ -12,6 +12,28 @@ name = "Demo User"
 bio = "A demo persona used for screenshots. Works on billing sync, reconciliation and small developer tools."
 domains = ["billing sync", "ledger reconciliation", "developer tooling"]
 
+[[projects]]
+key = "orbit"
+name = "Orbit billing"
+kind = "code"
+repos = ["acme/orbit"]
+goal = "Reconcile invoice totals nightly and keep the report format stable."
+
+[[projects]]
+key = "picker"
+name = "Pixel Picker"
+kind = "code"
+repos = ["demo-user/pixel-picker"]
+goal = "Ship build 3 with release notes and folder memory."
+
+[[projects]]
+key = "talk"
+name = "Conference talk"
+kind = "local"
+repos = []
+path = "demo/talk"
+goal = "25 minutes with 12 sourced pictures."
+
 [github]
 orgs = ["acme"]
 repos = ["acme/orbit"]

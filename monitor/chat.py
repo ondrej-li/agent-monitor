@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
-from . import digest as digest_mod, llm, store as store_mod
+from . import digest as digest_mod, llm, projects as projects_mod, store as store_mod
 
 SYSTEM = """\
 You are the secretary for {name} (GitHub login: {login}). You wrote his latest briefing and
@@ -32,6 +32,8 @@ Rules:
   return no action for it.
 - recent_commits and recent_merged are the sources for "what changed"; use them when asked
   about progress, and quote their subjects rather than guessing.
+- `projects` are his explicitly tracked projects with goals, deadlines and local checklist
+  next steps. When he asks "how is X going", answer from that project's entry.
 """
 
 REPLY_RE = re.compile(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)"', re.S)
@@ -243,6 +245,9 @@ def build_context(cfg, state, thread: str) -> dict:
             )[:10]
         ],
         "recent_commits": related_commits,
+        "projects": projects_mod.prompt_view(
+            projects_mod.summary(cfg, state)
+        ),
         "notes": [note["text"] for note in state.notes(8)],
         "history": history,
     }

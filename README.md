@@ -11,6 +11,9 @@ the only network calls are to `gh`, your mail host and the model you choose.
 
 ## What you get
 
+- **Projects first** — declare what you are actually finishing (repositories, a local
+  folder with a `PLAN.md` checklist, a goal and a deadline). Every briefing leads with
+  *In focus*: what moved in each project and the single best next step.
 - **Twice-daily briefings** — progress, what needs *you*, risks and concrete ideas,
   written by an LLM from a diff of your GitHub activity.
 - **Email + dashboard** — a formatted HTML email and a local page at
@@ -78,6 +81,8 @@ real account is needed to see the UI.
 | `serve [--port N]` | Run the dashboard in the foreground. |
 | `doctor` | Check config, gh auth, the store, the LLM key, mail, dashboard and launchd. |
 | `install [--no-link]` / `uninstall` | Manage the launchd jobs. |
+| `projects` | Show each project: goal, deadline, recent commits, checklist progress. |
+| `backfill [--days 30]` | Record history for tracked projects without producing a briefing. |
 | `ask "..." [--thread T]` | Chat with the secretary from the terminal. |
 | `ideas list\|accept ID\|dismiss ID` | Inspect or curate the idea files. |
 | `render [PATH]` | Re-render an existing digest without calling the model. |
@@ -123,6 +128,23 @@ name = "Your Name"
 bio = """Short description of your work; steers the ideas."""
 domains = ["the systems you own", "the projects you maintain"]
 
+# What you are actually finishing. One entry per project; each gets a focus line
+# in every briefing. Repositories here are always collected, even when quiet.
+[[projects]]
+key = "app"
+name = "My app"
+kind = "code"
+repos = ["your-github-login/my-app"]
+goal = "Ship 1.0 with the tutorial flow and review notes."
+deadline = "2027-03-01"          # optional; shown as days left
+
+[[projects]]
+key = "talk"
+name = "Conference talk"
+kind = "local"                   # no repositories, just a folder
+path = "~/Documents/presentations/my-talk"
+goal = "45 minutes, rehearsed, 20 sourced pictures."
+
 [github]
 orgs = ["your-company"]          # optional
 repos = ["your-company/main"]    # always included, optional
@@ -162,6 +184,25 @@ Default secret names: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`,
   over SSH. Postfix trusts `127.0.0.1`, so no SMTP password is stored locally.
 - `smtp` — `smtp_host`, `smtp_port`, `smtp_security` (`ssl`/`starttls`/`none`),
   `smtp_user`, and the password from `smtp_password_secret`.
+
+## Tracking projects
+
+Projects are configured in `config.toml` and are the spine of the briefing:
+
+- **Repositories** are always collected, even when quiet, and read directly (so
+  agent-authored or collaborator commits count). A configurable lookback
+  (`general.project_history_days`, default 30) gives each project real history.
+- **Local folders** are read for a `PLAN.md` with `- [ ]` / `- [x]` checkboxes; slides
+  (`.key`, `.pptx`, `.odp`, `.pdf`, deck `.md`) and images are counted. The next open
+  checkbox becomes the suggested next step.
+- **Deadlines** turn into days-left in the prompt, so the model knows what is urgent.
+- Every project card has a **Discuss** chip; ask "how is Lóra going" in chat and the
+  answer comes from that project's own record.
+
+```sh
+agent-monitor projects            # state of every project
+agent-monitor backfill --days 30  # pull history for newly added projects
+```
 
 ## Storage: files, not a database
 

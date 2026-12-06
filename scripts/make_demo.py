@@ -117,6 +117,26 @@ def main() -> None:
 
     digest = {
         "headline": "Orbit billing sync merged; two reviews and one release note are waiting on you",
+        "focus": [
+            {
+                "project": "Orbit billing",
+                "progress": "Nightly reconciliation merged (#412); the staged refactor is open for review (#418).",
+                "next_step": "Review #418 and merge if the stage split reads cleanly.",
+                "blocked": "",
+            },
+            {
+                "project": "Pixel Picker",
+                "progress": "Folder memory merged (#12); build 3 is waiting on release notes.",
+                "next_step": "Write the TestFlight notes for build 3.",
+                "blocked": "",
+            },
+            {
+                "project": "Conference talk",
+                "progress": "Topic picked; checklist 1 of 5 done, no slides or images yet.",
+                "next_step": "Write the one-sentence thesis of the talk.",
+                "blocked": "",
+            },
+        ],
         "needs_you": needs,
         "projects": [
             {

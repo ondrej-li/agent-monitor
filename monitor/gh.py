@@ -200,6 +200,44 @@ def search_commits(login: str, since: datetime, limit: int) -> list[dict]:
     return result
 
 
+def repo_commits(repo: str, since: datetime, limit: int = 30) -> list[dict]:
+    """Recent commits in one repository, whoever wrote them.
+
+    Agent-authored work (and collaborators) never shows up in an author search, so
+    tracked project repositories are read directly.
+    """
+    rows = _json(
+        [
+            "api",
+            "-X",
+            "GET",
+            f"repos/{repo}/commits",
+            "-f",
+            f"since={since.astimezone(timezone.utc).isoformat()}",
+            "-f",
+            f"per_page={limit}",
+        ]
+    )
+    commits = []
+    for row in rows or []:
+        message = (row.get("commit", {}).get("message") or "").splitlines()
+        subject = (message[0] if message else "").strip()
+        if subject.startswith(("Merge pull request", "Merge branch", "Merge remote-tracking")):
+            continue
+        author = row.get("author") or {}
+        commits.append(
+            {
+                "repo": repo,
+                "sha": (row.get("sha") or "")[:10],
+                "message": subject[:160],
+                "date": row.get("commit", {}).get("committer", {}).get("date", ""),
+                "url": row.get("html_url", ""),
+                "author": author.get("login", "") or row.get("commit", {}).get("author", {}).get("name", ""),
+            }
+        )
+    return commits
+
+
 def list_repos(cfg, login: str, now: datetime) -> list[dict]:
     repos: dict[str, dict] = {}
     if cfg.get("github.own_repos", True):
@@ -225,6 +263,9 @@ def list_repos(cfg, login: str, now: datetime) -> list[dict]:
         repos[name] = row
 
     priority_repos = set(cfg.get("github.priority_repos") or [])
+    for project in cfg.get("projects") or []:
+        if isinstance(project, dict):
+            priority_repos.update(project.get("repos") or [])
     stale_days = int(cfg.get("general.stale_repo_days", 90))
     result = []
     for name, row in repos.items():
@@ -332,6 +373,24 @@ def collect(cfg, since: datetime, now: datetime) -> dict:
 
     commits = search_commits(login, since, int(cfg.get("github.commit_limit", 100)))
     repos = list_repos(cfg, login, now)
+
+    tracked: list[str] = []
+    for project in cfg.get("projects") or []:
+        if isinstance(project, dict):
+            tracked.extend(str(repo) for repo in project.get("repos") or [])
+    tracked.extend(str(repo) for repo in cfg.get("github.priority_repos") or [])
+    history_since = now - timedelta(days=int(cfg.get("general.project_history_days", 30)))
+    seen_shas = {commit["sha"] for commit in commits}
+    for repo in dict.fromkeys(tracked):
+        try:
+            extra = repo_commits(repo, min(since, history_since))
+        except GhError:
+            continue
+        for commit in extra:
+            if commit["sha"] in seen_shas:
+                continue
+            seen_shas.add(commit["sha"])
+            commits.append(commit)
     repo_priority = {repo["name"]: repo["priority"] for repo in repos}
 
     for item in [*open_prs.values(), *closed_prs.values(), *issues.values()]:

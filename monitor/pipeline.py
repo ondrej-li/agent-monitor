@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import deliver, digest as digest_mod, gh, llm, notify, render, store
+from . import deliver, digest as digest_mod, gh, llm, notify, projects as projects_mod, render, store
 
 
 class PipelineError(RuntimeError):
@@ -80,8 +80,16 @@ def _run_once(
         board = [row for row in state.open_items() if row["key"] in current_keys]
         existing_ideas = state.active_ideas()
 
+        project_rows = projects_mod.summary(cfg, state, now)
         context = digest_mod.build_context(
-            cfg, collection, diff, board, existing_ideas, now, notes=state.notes(8)
+            cfg,
+            collection,
+            diff,
+            board,
+            existing_ideas,
+            now,
+            notes=state.notes(8),
+            project_rows=project_rows,
         )
         system, user = digest_mod.build_prompt(cfg, context)
 
@@ -154,6 +162,8 @@ def _run_once(
                 entry["alert_id"] = record["id"]
         for project in briefing.get("projects") or []:
             state.record_topic("project", project.get("name") or "Project", project)
+        for entry in briefing.get("focus") or []:
+            state.record_topic("project", entry["project"], entry)
         for text, record in zip(briefing.get("risks") or [], alerts["risks"]):
             state.record_topic("risk", text, {"text": text}, alert_id=record["id"])
         for action in briefing.get("next_actions") or []:

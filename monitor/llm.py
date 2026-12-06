@@ -280,12 +280,18 @@ def _openai(cfg, spec: dict, key: str, system: str, user: str, timeout: int) -> 
 
 
 def _claude_cli_argv(cfg, spec: dict, model: str) -> list[str]:
-    binary = cfg.get("llm.claude_cli_bin", "npx")
-    if not shutil.which(binary):
-        binary = "claude"
-    if not shutil.which(binary):
-        raise LlmError("neither npx nor claude is available for the claude_cli provider")
-    args = [binary, *[str(arg) for arg in cfg.get("llm.claude_cli_args") or []]]
+    """Prefer a real `claude` install; fall back to npx only when it is absent."""
+    binary = str(cfg.get("llm.claude_cli_bin") or "claude")
+    if shutil.which(binary):
+        args = [binary, *[str(arg) for arg in cfg.get("llm.claude_cli_args") or []]]
+    elif shutil.which("claude"):
+        args = ["claude", *[str(arg) for arg in cfg.get("llm.claude_cli_args") or []]]
+    elif shutil.which("npx"):
+        args = ["npx", "-y", "@anthropic-ai/claude-code@latest", *[
+            str(arg) for arg in cfg.get("llm.claude_cli_args") or [] if not str(arg).startswith("-y")
+        ]]
+    else:
+        raise LlmError("neither claude nor npx is available for the claude_cli provider")
     if "--output-format" not in args:
         args.extend(["--output-format", "json"])
     if model:

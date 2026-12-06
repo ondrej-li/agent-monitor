@@ -1,0 +1,1 @@
+# Talk plan\n- [x] Pick the topic\n- [ ] Write the thesis\n- [ ] Collect 12 pictures\n- [ ] Build the deck\n- [ ] Rehearse\n

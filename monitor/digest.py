@@ -7,6 +7,8 @@ import json
 import re
 from datetime import datetime
 
+from . import projects as projects_mod
+
 STOPWORDS = {
     "a",
     "an",
@@ -56,6 +58,7 @@ Return ONE JSON object, no prose, no markdown fences, matching exactly:
   "needs_you": [{{"title": "...", "why": "...", "link": "https://..."}}],
   "projects": [{{"name": "owner/repo or theme", "status_line": "...", "bullets": ["..."]}}],
   "ideas": [{{"title": "...", "area": "owner/repo or theme", "why_now": "...", "effort": "S|M|L", "link": "https://..."}}],
+  "focus": [{{"project": "...", "progress": "...", "next_step": "...", "blocked": "..."}}],
   "risks": ["..."],
   "next_actions": ["..."]
 }}
@@ -65,6 +68,9 @@ Rules:
 - Do not claim CI results, merge conflicts or mergeability unless the field is present
   in the data. If you are unsure, leave it out.
 - Report change, not history: what happened since "since" and what now needs a decision.
+- focus_projects are the projects he has chosen to track; they are the spine of the
+  briefing. Lead with them. Items outside those projects are background: mention them only
+  when they need a decision or block a project, never as the headline.
 - needs_you: only things where he is the bottleneck — a review he owes, a stale PR of his,
   failing checks on his PR, an unanswered question, an item blocked on his decision.
   Keep each "why" under 140 characters. Max 6 entries. Prefer recent work: an item idle
@@ -73,6 +79,12 @@ Rules:
   priority. Mention them in at most one idea or one line in total, never in the headline.
 - projects: max 6 entries, most important first. Two to four short bullets each.
   Mention repository names so they are scannable.
+- focus: exactly one entry per configured project in "focus_projects", in the same order.
+  "progress" says what actually moved since the last briefing (or "no movement"), quoting
+  commits or PR numbers from the data. "next_step" is the single most useful next action
+  for that project this week, concrete and small. Use "blocked" only when something
+  outside his control stops it, otherwise null. Respect local checklist next_steps and
+  deadlines (days_left) when choosing the next step.
 - ideas: 0-4. Quality over quantity: return 0-2 when the window is quiet, and 0 is a
   valid answer when nothing is worth suggesting. Concrete, specific and implementable
   within a week. Explain why now.
@@ -139,6 +151,7 @@ def build_context(
     suggestions: list[dict],
     now: datetime,
     notes: list[dict] | None = None,
+    project_rows: list[dict] | None = None,
 ) -> dict:
     details = collection.get("details", {})
     login = collection["login"]
@@ -154,6 +167,7 @@ def build_context(
         projected_item(item, details) for item in diff["changed"] if item["state"] != "open"
     ]
 
+    project_by_repo = projects_mod.repo_index(projects_mod.configured(cfg))
     seen = {item["key"] for item in diff["new"]} | {item["key"] for item in diff["changed"]}
     idle_candidates = [
         item
@@ -184,6 +198,16 @@ def build_context(
             }
         )
 
+    for group_rows in (open_new, changed_open, closed_new, closed_changed, fresh_idle):
+        for row in group_rows:
+            project = project_by_repo.get(row["repo"])
+            if project:
+                row["project"] = project
+    for entry in parked_list:
+        project = project_by_repo.get(entry["repo"])
+        if project:
+            entry["project"] = project
+
     return {
         "now": now.isoformat(),
         "since": collection["window"]["since"],
@@ -211,6 +235,7 @@ def build_context(
             if repo["priority"] <= 1
         ][:25],
         "user_notes": [note["text"] for note in (notes or [])][:8],
+        "focus_projects": projects_mod.prompt_view(project_rows or []),
         "already_suggested": [
             {
                 "title": suggestion["title"],
@@ -305,8 +330,21 @@ def normalize(data: dict) -> dict:
                     "link": _text(entry.get("link")),
                 }
             )
+    focus = []
+    for entry in data.get("focus") or []:
+        if isinstance(entry, dict) and _text(entry.get("project")):
+            blocked = entry.get("blocked")
+            focus.append(
+                {
+                    "project": _text(entry.get("project"))[:120],
+                    "progress": _text(entry.get("progress"))[:320],
+                    "next_step": _text(entry.get("next_step"))[:240],
+                    "blocked": _text(blocked)[:200] if isinstance(blocked, str) else "",
+                }
+            )
     return {
         "headline": _text(data.get("headline"))[:160],
+        "focus": focus[:8],
         "needs_you": needs[:6],
         "projects": projects[:6],
         "ideas": ideas[:4],
@@ -386,6 +424,30 @@ def enforce_links(briefing: dict, context: dict) -> dict:
     return briefing
 
 
+def fallback_focus(context: dict) -> list[dict]:
+    """Deterministic per-project status when the model is unavailable."""
+    focus = []
+    for entry in context.get("focus_projects") or []:
+        recent = entry.get("recent_commits") or []
+        local = entry.get("local") or {}
+        if recent:
+            progress = f"{len(recent)} recent commit(s): " + "; ".join(recent[:2])
+        elif entry.get("open_items"):
+            progress = f"No new commits; {entry['open_items']} item(s) still open."
+        else:
+            progress = "No movement visible in this window."
+        steps = local.get("next_steps") or entry.get("open_item_titles") or []
+        focus.append(
+            {
+                "project": entry.get("project", ""),
+                "progress": progress[:320],
+                "next_step": (steps[0] if steps else "")[:240],
+                "blocked": "",
+            }
+        )
+    return focus
+
+
 def fallback_digest(context: dict) -> dict:
     """Deterministic briefing used when the model is unavailable."""
     needs = []
@@ -427,12 +489,17 @@ def fallback_digest(context: dict) -> dict:
     ]
 
     stats = context["stats"]
+    focus = fallback_focus(context)
     return normalize(
         {
             "headline": (
-                f"{stats['open_items']} open items, {stats['new']} new and "
+                f"{len(focus)} tracked project(s); {stats['new']} new and "
+                f"{stats['changed']} changed items, {stats['commits']} commits."
+                if focus
+                else f"{stats['open_items']} open items, {stats['new']} new and "
                 f"{stats['changed']} changed; {stats['commits']} commits."
             ),
+            "focus": focus,
             "needs_you": needs[:6],
             "projects": projects,
             "ideas": [],

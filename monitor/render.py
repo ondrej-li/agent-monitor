@@ -325,6 +325,38 @@ def digest_body_html(digest: dict, meta: dict, *, palette: dict | None = None, i
     else:
         parts.append(_empty("Nothing is blocked on you.", p))
 
+    focus = digest.get("focus") or []
+    if focus:
+        parts.append(_section_title("In focus", len(focus), p, p["accent"]))
+        for entry in focus:
+            chip = _topic_chip("project", entry["project"], p) if interactive else ""
+            progress = (
+                f'<div style="font-size:14px;color:{p["body2"]};margin-top:4px">'
+                f'{esc(entry.get("progress"))}</div>'
+                if entry.get("progress")
+                else ""
+            )
+            next_step = (
+                f'<div style="font-size:13px;color:{p["body"]};margin-top:6px">'
+                f'<strong style="color:{p["ink"]}">Next:</strong> {esc(entry.get("next_step"))}</div>'
+                if entry.get("next_step")
+                else ""
+            )
+            blocked = (
+                f'<div style="margin-top:6px">'
+                f'{_badge("blocked · " + entry["blocked"], p["warn"], p["warn_badge"])}</div>'
+                if entry.get("blocked")
+                else ""
+            )
+            parts.append(
+                f'<div style="border:1px solid {p["line"]};border-radius:10px;padding:12px 14px;'
+                f'margin:0 0 10px;background:{p["raise"]}">'
+                f'<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;'
+                f'align-items:baseline">'
+                f'<div style="font-weight:650;font-size:15px">{esc(entry.get("project"))}</div>'
+                f"{chip}</div>{progress}{next_step}{blocked}</div>"
+            )
+
     parts.append(_section_title("Projects", len(projects), p))
     if projects:
         for project in projects:
@@ -477,6 +509,17 @@ def email_text(digest: dict, meta: dict) -> str:
             if entry.get("link"):
                 lines.append(f"  {entry['link']}")
         lines.append("")
+    if digest.get("focus"):
+        lines.append("IN FOCUS")
+        for entry in digest["focus"]:
+            lines.append(f"* {entry.get('project')}")
+            if entry.get("progress"):
+                lines.append(f"  {entry['progress']}")
+            if entry.get("next_step"):
+                lines.append(f"  Next: {entry['next_step']}")
+            if entry.get("blocked"):
+                lines.append(f"  Blocked: {entry['blocked']}")
+        lines.append("")
     if digest.get("projects"):
         lines.append("PROJECTS")
         for project in digest["projects"]:
@@ -524,6 +567,17 @@ def to_markdown(digest: dict, meta: dict) -> str:
             link = f" ([link]({entry['link']}))" if safe_url(entry.get("link", "")) else ""
             out.append(f"- **{entry.get('title')}**{link} — {entry.get('why', '')}".rstrip(" —"))
         out.append("")
+    if digest.get("focus"):
+        out.append("## In focus")
+        for entry in digest["focus"]:
+            out.append(f"### {entry.get('project')}")
+            if entry.get("progress"):
+                out.append(entry["progress"])
+            if entry.get("next_step"):
+                out.append(f"**Next:** {entry['next_step']}")
+            if entry.get("blocked"):
+                out.append(f"**Blocked:** {entry['blocked']}")
+            out.append("")
     if digest.get("projects"):
         out.append("## Projects")
         for project in digest["projects"]:

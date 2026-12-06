@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from monitor import chat, digest, llm, notify, render, store  # noqa: E402
+from monitor import chat, digest, llm, notify, projects, render, store  # noqa: E402
 
 
 class PromptParsingTests(unittest.TestCase):
@@ -391,6 +391,92 @@ class TopicTests(unittest.TestCase):
         self.assertEqual(html.count("thread=topic:action:"), 1)
         self.assertEqual(html.count("thread=idea:20260101T000000-123456"), 1)
         self.assertNotIn("Discuss", render.digest_body_html(digest, meta))
+
+
+class ProjectTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.store = store.Store(self.root / "store")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _cfg(self, projects_cfg, **extra):
+        from monitor import config as config_mod
+
+        data = {"projects": projects_cfg, **extra}
+        return config_mod.Config(config_mod.deep_merge(config_mod.DEFAULTS, data), self.root)
+
+    def test_configured_projects_get_keys_and_defaults(self):
+        cfg = self._cfg(
+            [
+                {"name": "Lóra", "repos": ["acme/lora"]},
+                {"key": "kldr", "name": "North Korea", "path": "~/Docs/nk"},
+                "junk",
+            ]
+        )
+        rows = projects.configured(cfg)
+        self.assertEqual([row["key"] for row in rows], ["lora", "kldr"])
+        self.assertEqual(rows[0]["kind"], "code")
+        self.assertEqual(rows[1]["kind"], "local")
+
+    def test_plan_checkboxes_and_assets(self):
+        folder = self.root / "talk"
+        (folder / "assets").mkdir(parents=True)
+        (folder / "slides").mkdir()
+        (folder / "PLAN.md").write_text(
+            "# Plan\n- [x] scope\n- [ ] images\n  - [ ] maps\n", encoding="utf-8"
+        )
+        (folder / "assets" / "a.jpg").write_bytes(b"x")
+        (folder / "assets" / "b.png").write_bytes(b"x")
+        (folder / "slides" / "intro.md").write_text("# x", encoding="utf-8")
+        state = projects.read_plan(folder)
+        self.assertEqual(state["done"], ["scope"])
+        self.assertEqual(state["open"], ["images", "maps"])
+        self.assertEqual(state["images"], 2)
+        self.assertEqual(state["slides"], 1)
+
+    def test_missing_folder_is_reported_not_fatal(self):
+        state = projects.read_plan(self.root / "nope")
+        self.assertFalse(state["exists"])
+        self.assertEqual(state["images"], 0)
+
+    def test_summary_groups_repo_activity(self):
+        cfg = self._cfg([{"key": "lora", "name": "Lóra", "repos": ["acme/lora"]}])
+        now = datetime(2026, 12, 6, tzinfo=timezone.utc)
+        self.store.record_items(
+            [
+                {
+                    "key": "acme/lora#7",
+                    "repo": "acme/lora",
+                    "kind": "pr",
+                    "number": 7,
+                    "title": "tutorial mode",
+                    "url": "https://x",
+                    "state": "open",
+                    "updated_at": "2026-12-05T10:00:00Z",
+                    "involvement": ["author"],
+                }
+            ],
+            now,
+        )
+        rows = projects.summary(cfg, self.store, now)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["open_items"], 1)
+        self.assertIn("tutorial mode", rows[0]["open_titles"][0])
+        view = projects.prompt_view(rows)[0]
+        self.assertEqual(view["project"], "Lóra")
+        self.assertEqual(view["open_items"], 1)
+
+    def test_deadline_days_left(self):
+        cfg = self._cfg([{"key": "x", "name": "X", "deadline": "2027-02-15"}])
+        rows = projects.summary(cfg, self.store, datetime(2026, 12, 6, tzinfo=timezone.utc))
+        self.assertEqual(rows[0]["days_left"], 71)
+        self.assertEqual(projects.days_left("nonsense"), None)
+
+    def test_project_names_never_collide_with_item_threads(self):
+        self.assertTrue(projects.topic_thread("Lóra").startswith("topic:project:"))
 
 
 class LlmResilienceTests(unittest.TestCase):

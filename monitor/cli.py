@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import config as config_mod
-from . import chat, deliver, gh, llm, notify, pipeline, render, server, store
+from . import chat, deliver, gh, llm, notify, pipeline, projects as projects_mod, render, server, store
 
 LAUNCH_AGENTS = pathlib.Path.home() / "Library" / "LaunchAgents"
 DIGEST_LABEL = "local.agent-monitor.digest"
@@ -43,6 +43,27 @@ A few sentences about the work you do. The briefing uses this to keep ideas in y
 domain and to judge what an obvious win looks like.
 \"\"\"
 domains = ["the systems you own", "the projects you maintain"]
+
+# Projects are what you are actually finishing. Each one gets a line in every
+# briefing: what moved, and the single best next step. Repositories of a project
+# are always collected (never deprioritised). Add a local folder with a PLAN.md
+# checklist for non-code projects such as talks or writing.
+
+# [[projects]]
+# key = "app"
+# name = "My app"
+# kind = "code"
+# repos = ["your-github-login/my-app"]
+# goal = "What done looks like, in one sentence."
+# deadline = "2027-03-01"        # optional, shown as days left
+#
+# [[projects]]
+# key = "talk"
+# name = "Conference talk"
+# kind = "local"
+# repos = []
+# path = "~/Documents/presentations/my-talk"
+# goal = "45 minutes, rehearsed, 20 sourced pictures."
 
 [github]
 orgs = []                        # e.g. ["your-company"]
@@ -178,6 +199,26 @@ def cmd_collect(cfg, args) -> int:
             f"  [{item['state']:<6}] {item['repo']}#{item['number']} "
             f"({','.join(item['involvement'])}) {item['title'][:60]}"
         )
+    return 0
+
+
+def cmd_backfill(cfg, args) -> int:
+    """Collect and record history without producing a briefing."""
+    from datetime import datetime as _dt, timedelta as _td
+
+    state = _state(cfg)
+    now = _dt.now().astimezone()
+    since = now - _td(days=args.days)
+    collection = gh.collect(cfg, since, now)
+    state.record_commits(collection["commits"], now)
+    state.record_items([*collection["prs"], *collection["issues"]], now)
+    print(
+        f"recorded {len(collection['commits'])} commits and "
+        f"{len(collection['prs']) + len(collection['issues'])} items since "
+        f"{since.date()} ({len(collection['repos'])} repos)"
+    )
+    for row in projects_mod.summary(cfg, state):
+        print(f"  {row['name']}: {len(row['recent_commits'])} commits · {row['open_items']} open")
     return 0
 
 
@@ -492,6 +533,37 @@ def cmd_render(cfg, args) -> int:
     return 0
 
 
+def cmd_projects(cfg, args) -> int:
+    state = _state(cfg)
+    rows = projects_mod.summary(cfg, state)
+    if not rows:
+        print("no [[projects]] configured", file=sys.stderr)
+        return 1
+    for row in rows:
+        local = row.get("local") or {}
+        print(f"{row['name']}  [{row['key']}]")
+        if row["goal"]:
+            print(f"  goal: {row['goal']}")
+        if row["deadline"]:
+            print(f"  deadline: {row['deadline']} ({row['days_left']} days left)")
+        print(f"  repos: {', '.join(row['repos']) or '-'} · open items: {row['open_items']}")
+        if row["last_activity"]:
+            print(f"  last activity: {row['last_activity']}")
+        for commit in row["recent_commits"][:3]:
+            print(f"    · {commit}")
+        if local.get("exists"):
+            done = len(local.get("done") or [])
+            open_steps = local.get("open") or []
+            print(
+                f"  local: {local['path']} · checklist {done}/{done + len(open_steps)}"
+                f" · {local.get('slides', 0)} slides · {local.get('images', 0)} images"
+            )
+            for step in open_steps[:3]:
+                print(f"    [ ] {step}")
+        print()
+    return 0
+
+
 def cmd_llm_check(cfg, args) -> int:
     provider = args.provider or cfg.get("llm.provider")
     print(f"provider chain: {provider}" + (
@@ -609,6 +681,13 @@ def build_parser() -> argparse.ArgumentParser:
     re_render = sub.add_parser("render", help="re-render a digest (latest by default)")
     re_render.add_argument("path", nargs="?")
     re_render.set_defaults(func=cmd_render)
+
+    backfill = sub.add_parser("backfill", help="record history for tracked projects")
+    backfill.add_argument("--days", type=int, default=30)
+    backfill.set_defaults(func=cmd_backfill)
+
+    proj = sub.add_parser("projects", help="show configured projects and their progress")
+    proj.set_defaults(func=cmd_projects)
 
     llm_check = sub.add_parser("llm-check", help="round-trip the configured model and report it")
     llm_check.add_argument("--provider", help="check a specific provider")

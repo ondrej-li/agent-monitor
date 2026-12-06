@@ -22,6 +22,7 @@ DEFAULTS: dict[str, Any] = {
         "max_lookback_days": 14,
         "stale_after_days": 7,
         "stale_repo_days": 90,
+        "project_history_days": 30,
         "port": 8787,
     },
     "identity": {
@@ -30,6 +31,7 @@ DEFAULTS: dict[str, Any] = {
         "bio": "",
         "domains": [],
     },
+    "projects": [],
     "github": {
         "orgs": [],
         "repos": [],
@@ -51,8 +53,8 @@ DEFAULTS: dict[str, Any] = {
         "api_key_env": "",
         "fallback_provider": "claude_cli",
         "claude_cli_timeout": 600,
-        "claude_cli_bin": "npx",
-        "claude_cli_args": ["-y", "@anthropic-ai/claude-code@latest", "-p"],
+        "claude_cli_bin": "claude",
+        "claude_cli_args": ["-p"],
     },
     "email": {
         "enabled": True,
