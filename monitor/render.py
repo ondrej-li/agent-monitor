@@ -851,7 +851,12 @@ def _runs_table(runs: list[dict]) -> str:
 def history_page(
     alerts: list[dict], ideas: list[dict], runs: list[dict], *, reload_minutes: int = 0
 ) -> str:
-    active_alerts = [alert for alert in alerts if alert.get("status") != "dismissed"]
+    active_all = [alert for alert in alerts if alert.get("status") == "open"]
+    visible = active_all[:12]
+    hidden = max(0, len(active_all) - len(visible))
+    alerts = [alert for alert in alerts if alert.get("status") != "dismissed"]
+    active_alerts = [alert for alert in alerts if alert.get("status") == "open"][:12]
+    active_alerts += [alert for alert in alerts if alert.get("status") == "acknowledged"]
     old_alerts = [alert for alert in alerts if alert.get("status") == "dismissed"]
     active_ideas = [idea for idea in ideas if idea.get("status") != "dismissed"]
     old_ideas = [idea for idea in ideas if idea.get("status") == "dismissed"]
@@ -869,6 +874,7 @@ def history_page(
     Every point of attention raised by a briefing, kept until you ack or dismiss it.
   </div>
   <div class="tl">{alert_body}</div>
+  {f'<div class="muted" style="font-size:12px;margin-top:8px">{hidden} older live point(s) tracked; the newest come first.</div>' if hidden else ''}
   {_details(f"Dismissed ({len(old_alerts)})", _alert_rows(old_alerts))}
 </div>
 <div class="card" id="ideas" style="margin-bottom:14px">

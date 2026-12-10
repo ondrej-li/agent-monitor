@@ -402,7 +402,9 @@ class Store:
                     continue
                 last = record.get("last_seen") or record.get("first_seen") or ""
                 age = (now - datetime.fromisoformat(last)).days if _is_iso(last) else 0
-                if age >= int(self.expire_days()):
+                # Risks are themes, not tickets: they should not pile up for weeks.
+                limit_days = self.expire_days("risk" if record.get("kind") == "risk" else "alert")
+                if age >= limit_days:
                     record["status"] = "expired"
                     record["updated_at"] = stamp
                     record["why_closed"] = f"not seen for {age} days"
@@ -410,8 +412,10 @@ class Store:
                     expired += 1
         return {"resolved": resolved, "expired": expired}
 
-    def expire_days(self) -> int:
-        return int(_read_json(self.state_path, {}).get("expire_days", 14))
+    def expire_days(self, kind: str = "alert") -> int:
+        state = _read_json(self.state_path, {})
+        key = "risk_expire_days" if kind == "risk" else "expire_days"
+        return int(state.get(key, 7 if kind == "risk" else 14))
 
     def band_snapshot(self, records: list[dict]) -> dict[str, dict]:
         return {
