@@ -11,6 +11,10 @@ the only network calls are to `gh`, your mail host and the model you choose.
 
 ## What you get
 
+- **Three rhythms, not one** — a *watch* loop looks every 10 minutes and says nothing;
+  a *ping* only happens when something genuinely escalates (a deadline crossing, a project
+  sliding to at-risk, checks going red on your PR, a review going stale), at most a few
+  times a day; the *briefing* stays twice daily as a report.
 - **Projects first** — declare what you are actually finishing (repositories, a local
   folder with a `PLAN.md` checklist, a goal and a deadline). Every briefing leads with
   *In focus*: what moved in each project and the single best next step.
@@ -81,6 +85,7 @@ real account is needed to see the UI.
 | `serve [--port N]` | Run the dashboard in the foreground. |
 | `doctor` | Check config, gh auth, the store, the LLM key, mail, dashboard and launchd. |
 | `install [--no-link]` / `uninstall` | Manage the launchd jobs. |
+| `watch [--no-notify]` | One cheap cycle: collect, judge, ping only if noteworthy. |
 | `projects` | Show each project: goal, deadline, recent commits, checklist progress. |
 | `backfill [--days 30]` | Record history for tracked projects without producing a briefing. |
 | `ask "..." [--thread T]` | Chat with the secretary from the terminal. |
@@ -206,6 +211,17 @@ agent-monitor projects            # state of every project
 agent-monitor backfill --days 30  # pull history for newly added projects
 ```
 
+## Judgement: what is worth saying
+
+`monitor/relevance.py` scores every candidate on materiality, novelty and urgency, and
+`monitor/noteworthy.py` gates interruptions. Two rules do most of the work:
+
+- **Novelty is per item.** Once a PR or issue has appeared in a briefing, a re-worded
+  repeat of it is not news. This is why "your PR is 44 days dormant" goes quiet after it
+  has been mentioned once, as a single "wake it or bury it" line.
+- **Silence is the default.** The watch loop may look every ten minutes; it only speaks
+  when a threshold is crossed or something got worse.
+
 ## Storage: files, not a database
 
 ```
@@ -254,12 +270,33 @@ The page reloads itself every `dashboard.reload_minutes` minutes (default 60, `0
 off) so a pinned dashboard stays current. It skips a reload while you are typing a chat
 message or an answer is pending.
 
-### Notifications
+### Notifications: only when it matters
 
-After a run, if there are needs-you items or risks (at least `notifications.min_alerts`
-of them, default 1), agent-monitor shows a native macOS notification with the headline and
-counts. Failed runs notify too. Set `notifications.macos = false` to turn it off, and use
-`agent-monitor test-notification` to check that Notification Center allows it.
+The watch loop is silent by design. A notification is sent only when something is
+*noteworthy*, judged by `monitor/noteworthy.py`:
+
+| Noteworthy | Silent |
+| --- | --- |
+| a deadline crossing 14/7/3/1 days | items that merely changed |
+| a project sliding to at-risk or stalled | anything already reported and unchanged |
+| checks failing on one of your PRs | dormant items (44 days idle is not news) |
+| a review of yours going stale (5+ days) | a quiet world, every 10 minutes |
+
+Plus: quiet hours (`notifications.quiet_hours`, weekdays 07:00–20:00 by default),
+`min_gap_minutes` between pings, `max_per_day`, and never the same item twice in a day.
+The twice-daily briefing is unaffected — it is a report, not a ping.
+
+```toml
+[notifications]
+macos = true
+min_gap_minutes = 120
+max_per_day = 4
+quiet_hours = { start = 7, end = 20, weekdays_only = true }
+
+[watch]
+interval_minutes = 10   # look every ten minutes; silence is the default
+notify = true
+```
 
 ## Scheduling
 

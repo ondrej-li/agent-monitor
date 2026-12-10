@@ -34,6 +34,21 @@ def macos(title: str, message: str, subtitle: str = "", sound: bool = True) -> t
     return proc.returncode == 0, (proc.stderr or "").strip()
 
 
+def in_quiet_hours(now, hours: dict) -> bool:
+    """True when now is outside the waking window defined by quiet_hours.
+
+    quiet_hours = {start = 7, end = 20, weekdays_only = true}
+    Outside that window, or on a weekend when weekdays_only is set, no ping.
+    """
+    if not hours:
+        return False
+    start = int(hours.get("start", 7))
+    end = int(hours.get("end", 20))
+    if hours.get("weekdays_only", True) and now.weekday() >= 5:
+        return True
+    return not (start <= now.hour < end)
+
+
 def summarize(briefing: dict) -> tuple[str, int]:
     """Return a one-line summary and the number of items that need attention."""
     needs = len(briefing.get("needs_you") or [])

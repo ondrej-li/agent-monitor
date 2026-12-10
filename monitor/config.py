@@ -71,7 +71,16 @@ DEFAULTS: dict[str, Any] = {
         "subject_prefix": "Secretary",
     },
     "dashboard": {"title": "Secretary", "bind": "127.0.0.1", "reload_minutes": 60},
-    "notifications": {"macos": True, "sound": True, "min_alerts": 1},
+    "notifications": {
+        "macos": True,
+        "sound": True,
+        "min_gap_minutes": 120,
+        "max_per_day": 4,
+    },
+    "quiet_hours": {},
+    "relevance": {"dormant_days": 21, "briefing_limit": 5},
+    "voice": {"style": "dry"},
+    "watch": {"interval_minutes": 10, "notify": True},
     "paths": {
         "data_dir": "data",
         "store_dir": "store",

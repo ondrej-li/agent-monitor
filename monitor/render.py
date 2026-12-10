@@ -892,14 +892,63 @@ def history_page(
     return page("History", body, active="history", reload_minutes=reload_minutes)
 
 
+def lagging_strip(lag: dict, palette: dict | None = None) -> str:
+    """One line at the top: where he is behind, or that he is not."""
+    p = palette or PAGE
+    if not lag or not lag.get("lagging"):
+        return ""
+    report = lag["lagging"]
+    score = report.get("score") or 0
+    tone = p["danger"] if score >= 3 else p["warn"] if score else p["ok"]
+    background = p["danger_bg"] if score >= 3 else p["warn_bg"] if score else p["ok_bg"]
+    label = "behind" if score else "on track"
+    pieces = []
+    for row in (report.get("behind") or [])[:3]:
+        detail = row.get("status", "")
+        if row.get("days_left") is not None:
+            detail += f" · {row['days_left']}d left"
+        if row.get("open_steps"):
+            detail += f" · {row['open_steps']} step" + ("" if row["open_steps"] == 1 else "s")
+        pieces.append(f"{esc(row['project'])} ({esc(detail)})")
+    for row in (report.get("failing") or [])[:2]:
+        pieces.append(f"{esc(row['title'][:50])} — checks failing")
+    if report.get("reviews_owed"):
+        count = len(report["reviews_owed"])
+        pieces.append(f"{count} review{'' if count == 1 else 's'} owed")
+    if report.get("mine_waiting"):
+        count = len(report["mine_waiting"])
+        pieces.append(f"{count} PR{'' if count == 1 else 's'} waiting on you")
+    detail = " · ".join(pieces)
+    watched = lag.get("last_watch_at") or ""
+    interval = lag.get("interval_minutes") or 10
+    watched_text = (
+        f"watching every {interval} min · last look {watched[11:16]}" if watched else "watching"
+    )
+    if lag.get("quiet"):
+        watched_text += " · quiet hours"
+    if not score:
+        watched_text += " · nothing noteworthy"
+    detail = detail or "Nothing needs a decision right now."
+    return (
+        f'<div class="card" style="margin-bottom:14px;padding:14px 18px">'
+        f'<div class="row" style="gap:10px">'
+        f'<div style="font-weight:650">{esc(lag.get("line") or "")}</div>'
+        f'<span class="pill" style="background:{background};color:{tone}">{esc(label)}</span></div>'
+        f'<div class="muted" style="font-size:12px;margin-top:6px">{detail}'
+        f" · {esc(watched_text)}</div></div>"
+    )
+
+
 def latest_page(
     payload: dict | None,
     run: dict | None = None,
     banner: str = "",
     *,
     reload_minutes: int = 0,
+    lagging: dict | None = None,
 ) -> str:
     banner_html = f'<div class="card" style="margin-bottom:14px">{banner}</div>' if banner else ""
+    banner_html = lagging_strip(lagging or {}) + banner_html
     if not payload:
         body = (
             banner_html

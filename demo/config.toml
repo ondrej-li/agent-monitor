@@ -55,3 +55,17 @@ title = "Secretary"
 store_dir = "demo/store"
 digest_dir = "demo/digests"
 log_dir = "demo/logs"
+
+[notifications]
+macos = false
+quiet_hours = { start = 7, end = 20, weekdays_only = true }
+
+[relevance]
+dormant_days = 21
+briefing_limit = 5
+
+[voice]
+style = "dry"
+
+[watch]
+interval_minutes = 10

@@ -158,13 +158,39 @@ class Store:
                     result["changed"].append(changed)
                 else:
                     result["unchanged"].append(item)
+                # Keep what we learned about the item (shown_count, last_shown_at, …);
+                # a fresh collection only replaces the fields it actually carries.
                 existing[item["key"]] = {
+                    **(old or {}),
                     **item,
                     "first_seen": (old or {}).get("first_seen", stamp),
                     "last_seen": stamp,
                 }
             _write_json(self.items_path, existing)
         return result
+
+    def mark_shown(self, item_keys: list[str], now: datetime | None = None) -> None:
+        """Remember which items have already appeared in a briefing.
+
+        Novelty is per item, not per wording: the same PR described differently two days
+        running is still old news.
+        """
+        stamp = (now or utcnow()).isoformat()
+        keys = {key for key in item_keys if key}
+        if not keys:
+            return
+        with self.locked():
+            items = self.items()
+            touched = False
+            for key in keys:
+                item = items.get(key)
+                if not item:
+                    continue
+                item["shown_count"] = int(item.get("shown_count") or 0) + 1
+                item["last_shown_at"] = stamp
+                touched = True
+            if touched:
+                _write_json(self.items_path, items)
 
     def open_items(self) -> list[dict]:
         rows = [row for row in self.items().values() if row.get("state") == "open"]
@@ -272,8 +298,19 @@ class Store:
                 title = (entry.get("title") or "").strip()
                 if not title:
                     continue
+                item_key = entry.get("item_key") or ""
                 fingerprint = _fingerprint("needs_you " + title)
                 record = existing.get(fingerprint)
+                if record is None and item_key:
+                    record = next(
+                        (
+                            candidate
+                            for candidate in existing.values()
+                            if candidate.get("item_key") == item_key
+                            and candidate.get("status") == "open"
+                        ),
+                        None,
+                    )
                 if record:
                     record["last_seen"] = stamp
                     record["seen_count"] = int(record.get("seen_count") or 1) + 1
@@ -290,12 +327,16 @@ class Store:
                         "why": entry.get("why") or "",
                         "link": entry.get("link") or "",
                         "status": "open",
+                        "item_key": item_key,
                         "seen_count": 1,
                         "first_seen": stamp,
                         "last_seen": stamp,
                         "digest_when": when,
                     }
                     existing[fingerprint] = record
+                    self._save_alert(record)
+                if item_key and not record.get("item_key"):
+                    record["item_key"] = item_key
                     self._save_alert(record)
                 result["needs_you"].append(record)
             for risk in risks or []:
@@ -327,6 +368,56 @@ class Store:
                     self._save_alert(record)
                 result["risks"].append(record)
         return result
+
+    def resolve_alerts(self, now: datetime | None = None) -> dict:
+        """Close alerts whose item is done, and archive ones nobody acted on.
+
+        A secretary does not keep reading yesterday's post. An alert whose item merged or
+        closed is resolved; one that has not been seen for `expire_days` and is still
+        hanging around is expired, so the list reflects today.
+        """
+        now = now or utcnow()
+        stamp = now.isoformat()
+        items = self.items()
+        resolved = expired = 0
+        with self.locked():
+            for path in self.alerts_dir.glob("*.json"):
+                record = _read_json(path, {})
+                if not record or record.get("status") != "open":
+                    continue
+                item_key = record.get("item_key") or ""
+                item = items.get(item_key) if item_key else None
+                if item_key and (item is None or item.get("state") != "open"):
+                    if record.get("acknowledged_as_done"):
+                        continue
+                    record["status"] = "resolved"
+                    record["updated_at"] = stamp
+                    record["why_closed"] = (
+                        "item is gone" if item is None else f"item {item.get('state')}"
+                    )
+                    _write_json(path, record)
+                    resolved += 1
+                    continue
+                if record.get("pinned"):
+                    continue
+                last = record.get("last_seen") or record.get("first_seen") or ""
+                age = (now - datetime.fromisoformat(last)).days if _is_iso(last) else 0
+                if age >= int(self.expire_days()):
+                    record["status"] = "expired"
+                    record["updated_at"] = stamp
+                    record["why_closed"] = f"not seen for {age} days"
+                    _write_json(path, record)
+                    expired += 1
+        return {"resolved": resolved, "expired": expired}
+
+    def expire_days(self) -> int:
+        return int(_read_json(self.state_path, {}).get("expire_days", 14))
+
+    def band_snapshot(self, records: list[dict]) -> dict[str, dict]:
+        return {
+            _fingerprint((record.get("kind") or "needs_you") + " " + (record.get("title") or "")): record
+            for record in records
+        }
 
     def set_alert_status(self, alert_id: str, status: str) -> dict | None:
         record = self.alert(alert_id)

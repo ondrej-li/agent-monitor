@@ -15,11 +15,24 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import config as config_mod
-from . import chat, deliver, gh, llm, notify, pipeline, projects as projects_mod, render, server, store
+from . import (
+    chat,
+    deliver,
+    gh,
+    llm,
+    notify,
+    pipeline,
+    projects as projects_mod,
+    render,
+    server,
+    store,
+    watch,
+)
 
 LAUNCH_AGENTS = pathlib.Path.home() / "Library" / "LaunchAgents"
 DIGEST_LABEL = "local.agent-monitor.digest"
 SERVER_LABEL = "local.agent-monitor.server"
+WATCH_LABEL = "local.agent-monitor.watch"
 PATH_ENV = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 TEMPLATE = """\
@@ -98,9 +111,22 @@ bind = "127.0.0.1"
 reload_minutes = 60              # reload the open dashboard every hour; 0 disables
 
 [notifications]
-macos = true                     # native Notification Center banners after a run
+macos = true                     # native Notification Center banners
 sound = true
-min_alerts = 1                   # only notify when at least this many alerts/risks
+min_gap_minutes = 120            # never closer together than this
+max_per_day = 4                  # and never more than this in a day
+quiet_hours = { start = 7, end = 20, weekdays_only = true }
+
+[relevance]
+dormant_days = 21                # older than this is only mentioned once, then silence
+briefing_limit = 5
+
+[voice]
+style = "dry"                    # dry | plain | off
+
+[watch]
+interval_minutes = 10            # look; do not speak
+notify = true
 
 # Durable state lives in files, not in a database.
 # [paths]
@@ -362,12 +388,14 @@ def cmd_doctor(cfg, args) -> int:
 
     uid = os.getuid()
     loaded = []
-    for label in (DIGEST_LABEL, SERVER_LABEL):
+    for label in (DIGEST_LABEL, WATCH_LABEL, SERVER_LABEL):
         proc = subprocess.run(
             ["launchctl", "print", f"gui/{uid}/{label}"], capture_output=True, text=True
         )
         loaded.append(proc.returncode == 0)
-    failures += not _check(all(loaded), "launchd", f"digest={loaded[0]} server={loaded[1]}")
+    failures += not _check(
+        all(loaded), "launchd", f"digest={loaded[0]} watch={loaded[1]} server={loaded[2]}"
+    )
 
     notify_enabled = bool(cfg.get("notifications.macos", True))
     notify_available = sys.platform == "darwin" and bool(shutil.which("osascript"))
@@ -382,8 +410,14 @@ def cmd_doctor(cfg, args) -> int:
 
 
 def _plist(label: str, program: list[str], workdir: pathlib.Path, *, calendar=None,
-           keep_alive=False, run_at_load=False, out: pathlib.Path, err: pathlib.Path) -> str:
+           keep_alive=False, run_at_load=False, start_interval: int | None = None,
+           out: pathlib.Path, err: pathlib.Path) -> str:
     args = "".join(f"<string>{render.esc(arg)}</string>" for arg in program)
+    interval_xml = (
+        f"<key>StartInterval</key><integer>{int(start_interval)}</integer>"
+        if start_interval
+        else ""
+    )
     calendar_xml = ""
     if calendar:
         entries = "".join(
@@ -403,6 +437,7 @@ def _plist(label: str, program: list[str], workdir: pathlib.Path, *, calendar=No
   <key>PYTHONPATH</key><string>{render.esc(str(workdir))}</string>
 </dict>
 {calendar_xml}
+{interval_xml}
 <key>RunAtLoad</key><{'true' if run_at_load else 'false'}/>
 <key>KeepAlive</key><{'true' if keep_alive else 'false'}/>
 <key>StandardOutPath</key><string>{render.esc(str(out))}</string>
@@ -435,6 +470,15 @@ def cmd_install(cfg, args) -> int:
         out=log_dir / "digest.out.log",
         err=log_dir / "digest.err.log",
     )
+    watch_xml = _plist(
+        WATCH_LABEL,
+        [python, "-m", "monitor.cli", "watch"],
+        cfg.root,
+        start_interval=int(cfg.get("watch.interval_minutes", 10)) * 60,
+        run_at_load=False,
+        out=log_dir / "watch.out.log",
+        err=log_dir / "watch.err.log",
+    )
     srv = _plist(
         SERVER_LABEL,
         [python, "-m", "monitor.cli", "serve"],
@@ -444,7 +488,11 @@ def cmd_install(cfg, args) -> int:
         out=log_dir / "server.out.log",
         err=log_dir / "server.err.log",
     )
-    for label, xml in ((DIGEST_LABEL, digest), (SERVER_LABEL, srv)):
+    for label, xml in (
+        (DIGEST_LABEL, digest),
+        (WATCH_LABEL, watch_xml),
+        (SERVER_LABEL, srv),
+    ):
         destination = LAUNCH_AGENTS / f"{label}.plist"
         destination.write_text(xml, encoding="utf-8")
         _bootout(label)
@@ -468,7 +516,7 @@ def cmd_install(cfg, args) -> int:
 
 
 def cmd_uninstall(cfg, args) -> int:
-    for label in (DIGEST_LABEL, SERVER_LABEL):
+    for label in (DIGEST_LABEL, WATCH_LABEL, SERVER_LABEL):
         _bootout(label)
         path = LAUNCH_AGENTS / f"{label}.plist"
         if path.exists():
@@ -530,6 +578,21 @@ def cmd_render(cfg, args) -> int:
     paths = render.write_digest(cfg, payload["digest"], payload["meta"])
     print(f"rewrote {paths['md']}")
     print(f"        {paths['html']}")
+    return 0
+
+
+def cmd_watch(cfg, args) -> int:
+    try:
+        result = watch.cycle(cfg, log=_log_factory(cfg), notify_me=not args.no_notify)
+    except watch.Busy as exc:
+        print(f"skipped: {exc}")
+        return 0
+    print(
+        f"{result['new']} new · {result['changed']} changed · "
+        f"{result['resolved']} resolved · {result['expired']} expired · "
+        f"lagging {result['lagging']['score']}"
+        + (" · pinged" if result["pinged"] else "")
+    )
     return 0
 
 
@@ -685,6 +748,10 @@ def build_parser() -> argparse.ArgumentParser:
     backfill = sub.add_parser("backfill", help="record history for tracked projects")
     backfill.add_argument("--days", type=int, default=30)
     backfill.set_defaults(func=cmd_backfill)
+
+    watch_cmd = sub.add_parser("watch", help="one cheap watch cycle (no model calls)")
+    watch_cmd.add_argument("--no-notify", action="store_true")
+    watch_cmd.set_defaults(func=cmd_watch)
 
     proj = sub.add_parser("projects", help="show configured projects and their progress")
     proj.set_defaults(func=cmd_projects)

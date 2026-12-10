@@ -7,7 +7,7 @@ import json
 import re
 from datetime import datetime
 
-from . import projects as projects_mod
+from . import projects as projects_mod, relevance, voice
 
 STOPWORDS = {
     "a",
@@ -73,6 +73,9 @@ Rules:
   when they need a decision or block a project, never as the headline.
 - Of the needs_you entries, at most {background_limit} may come from outside
   focus_projects. If nothing in the projects needs him, say so with fewer entries.
+- "attention" is pre-filtered: each entry already earned its place, and anything stale or
+  already reported has been removed. Write needs_you ONLY from "attention", keeping its
+  order. If attention is empty, needs_you must be empty — do not go looking for filler.
 - needs_you: only things where he is the bottleneck — a review he owes, a stale PR of his,
   failing checks on his PR, an unanswered question, an item blocked on his decision.
   Keep each "why" under 140 characters. Max 6 entries. Prefer recent work: an item idle
@@ -216,7 +219,37 @@ def build_context(
         if project:
             entry["project"] = project
 
+    attention = []
+    for item in board:
+        if item.get("state") != "open":
+            continue
+        attention.append(
+            {
+                "kind": "needs_you",
+                "title": f"{item['repo']}#{item['number']} {item.get('title', '')}",
+                "why": ", ".join(item.get("involvement") or []),
+                "link": item.get("url", ""),
+                "item_key": item["key"],
+                "item_state": item.get("state", "open"),
+                "idle_days": int(item.get("idle_days") or 0),
+                "seen_count": int(item.get("shown_count") or 0) + 1,
+                "failing_checks": item.get("checks") == "failing",
+            }
+        )
+    judged = relevance.for_briefing(cfg, attention)
+    attention_view = [
+        {
+            "title": row["title"][:120],
+            "why": row["why"],
+            "link": row["link"],
+            "urgency": row["judgement"]["band"],
+            "reason": row["judgement"]["reason"],
+        }
+        for row in judged
+    ]
+
     return {
+        "attention": attention_view,
         "now": now.isoformat(),
         "since": collection["window"]["since"],
         "identity": {
@@ -268,6 +301,7 @@ def build_prompt(cfg, context: dict) -> tuple[str, str]:
         domains=", ".join(str(domain) for domain in domains) if domains else "his stated areas of work",
         background_limit=int(cfg.get("general.background_attention_limit", 2)),
     )
+    system = f"{system}\n{voice.TONE}"
     payload = {key: value for key, value in context.items() if not key.startswith("_")}
     user = (
         "Here is the snapshot. Write the briefing for "

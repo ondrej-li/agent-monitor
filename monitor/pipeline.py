@@ -3,15 +3,104 @@
 from __future__ import annotations
 
 import fcntl
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import deliver, digest as digest_mod, gh, llm, notify, projects as projects_mod, render, store
+from . import (
+    deliver,
+    digest as digest_mod,
+    gh,
+    lagging,
+    llm,
+    notify,
+    noteworthy,
+    projects as projects_mod,
+    relevance,
+    render,
+    store,
+    voice,
+)
 
 
 class PipelineError(RuntimeError):
     """Raised when a run cannot produce a briefing."""
+
+
+def _item_key_for(state, link: str) -> str:
+    match = re.search(r"github\.com/([^/]+/[^/]+)/(?:pull|issues)/(\d+)", link or "")
+    return f"{match.group(1)}#{match.group(2)}" if match else ""
+
+
+def _judge_needs(cfg, state, briefing: dict, now, log) -> dict:
+    """Drop anything already reported that has not moved; cap the rest."""
+    items = state.items()
+    alert_by_title = {
+        (record.get("title") or "").strip(): record for record in state.alerts()
+    }
+    candidates = []
+    for entry in briefing.get("needs_you") or []:
+        key = _item_key_for(state, entry.get("link", ""))
+        item = items.get(key) or {}
+        record = alert_by_title.get((entry.get("title") or "").strip()) or {}
+        shown = int(item.get("shown_count") or 0)
+        candidates.append(
+            {
+                **entry,
+                "item_key": key,
+                "item_state": item.get("state", "open"),
+                "idle_days": int(item.get("idle_days") or 0),
+                # "seen" counts previous tellings; a shown item has been told at least once.
+                "seen_count": max(int(record.get("seen_count") or 1), shown + 1),
+                "failing_checks": item.get("checks") == "failing",
+            }
+        )
+    ranked = relevance.rank(cfg, candidates, now)
+    judged = relevance.select(cfg, ranked)
+    kept_titles = {(row.get("title") or "") for row in judged}
+    for row in ranked:
+        if (row.get("title") or "") not in kept_titles:
+            log(f"held back: {row.get('title', '')[:60]} — {row['judgement']['reason']}")
+    state.mark_shown([row.get("item_key", "") for row in judged], now)
+    briefing["needs_you"] = [
+        {k: v for k, v in row.items() if k not in ("judgement",) and not k.startswith("item_")}
+        for row in judged
+    ]
+    return briefing
+
+
+def notify_if_worse(cfg, state, lag: dict, now, log, headline: str = "") -> bool:
+    """Interrupt only for a genuine escalation, and only a few times a day.
+
+    This is the gate that keeps a five-minute watch loop from becoming a five-minute
+    stream of notifications: the loop may look constantly, but silence is the default.
+    """
+    if not cfg.get("notifications.macos", True):
+        return False
+    hours = cfg.get("notifications.quiet_hours") or {}
+    if notify.in_quiet_hours(now, hours):
+        log("notification suppressed: outside waking hours")
+        return False
+
+    history = state.get_state("notified", {}) or {}
+    candidates = noteworthy.evaluate(cfg, lag, now, history.get("marks") or {})
+    decision = noteworthy.gate(cfg, state, candidates, now)
+    if not decision["send"]:
+        log(f"notification suppressed: {decision['reason']}")
+        return False
+
+    body, subtitle = noteworthy.message(cfg, decision["items"], now)
+    sent, detail = notify.macos(
+        "Secretary",
+        body or "Something needs a look.",
+        subtitle=subtitle or (headline or "")[:180],
+        sound=bool(cfg.get("notifications.sound", True)),
+    )
+    if sent:
+        noteworthy.record(state, decision["items"], now)
+    log(f"notification {'sent' if sent else 'failed'}: {body}" + (f" ({detail})" if detail else ""))
+    return sent
 
 
 def _acquire_lock(cfg):
@@ -80,6 +169,13 @@ def _run_once(
         board = [row for row in state.open_items() if row["key"] in current_keys]
         existing_ideas = state.active_ideas()
 
+        lifecycle = state.resolve_alerts(now)
+        if lifecycle["resolved"] or lifecycle["expired"]:
+            log(
+                f"alert tidy-up: {lifecycle['resolved']} resolved, "
+                f"{lifecycle['expired']} expired"
+            )
+        lag = lagging.assess(cfg, state, now)
         project_rows = projects_mod.summary(cfg, state, now)
         context = digest_mod.build_context(
             cfg,
@@ -133,6 +229,7 @@ def _run_once(
             log("all models failed, falling back to a deterministic summary")
             briefing = digest_mod.fallback_digest(context)
         briefing = digest_mod.enforce_links(briefing, context)
+        briefing = _judge_needs(cfg, state, briefing, now, log)
 
         kept, dropped = digest_mod.dedupe_ideas(briefing["ideas"], existing_ideas)
         added = 0
@@ -150,6 +247,8 @@ def _run_once(
         briefing["ideas"] = kept
 
         report("record", "Recording attention points and ideas")
+        for entry in briefing.get("needs_you") or []:
+            entry["item_key"] = _item_key_for(state, entry.get("link", ""))
         alerts = state.record_alerts(
             briefing.get("needs_you") or [],
             briefing.get("risks") or [],
@@ -207,21 +306,7 @@ def _run_once(
             report("deliver", "Email skipped")
             log("email skipped (--no-email)")
 
-        if send_email:
-            worth, summary = notify.briefing_worth_attention(cfg, briefing)
-            if worth:
-                sent, detail = notify.macos(
-                    "Secretary",
-                    summary,
-                    subtitle=briefing.get("headline") or "",
-                    sound=bool(cfg.get("notifications.sound", True)),
-                )
-                log(
-                    f"notification {'sent' if sent else 'failed'}: {summary}"
-                    + (f" ({detail})" if detail else "")
-                )
-            else:
-                log("notification skipped: nothing needs attention")
+        notify_if_worse(cfg, state, lag, now, log, headline=briefing.get("headline") or "")
 
         state.finish_run(
             run_id,

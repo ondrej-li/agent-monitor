@@ -7,11 +7,11 @@ import pathlib
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from monitor import chat, digest, llm, notify, projects, render, store  # noqa: E402
+from monitor import chat, digest, lagging, llm, notify, noteworthy, projects, relevance, render, store, voice  # noqa: E402
 
 
 class PromptParsingTests(unittest.TestCase):
@@ -220,6 +220,18 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.messages("idea:abc123")[-1]["status"], "error")
         self.assertIn("idea:abc123", self.store.chat_index())
 
+    def test_recollection_keeps_shown_history(self):
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        item = {
+            "key": "acme/x#8", "repo": "acme/x", "kind": "pr", "number": 8,
+            "title": "t", "url": "https://x", "state": "open",
+            "updated_at": "2026-10-27T00:00:00Z", "involvement": ["author"],
+        }
+        self.store.record_items([item], now)
+        self.store.mark_shown(["acme/x#8"], now)
+        self.store.record_items([item], now)
+        self.assertEqual(self.store.item("acme/x#8")["shown_count"], 1)
+
     def test_mark_running_errors(self):
         run_id = self.store.start_run("p", "m", datetime.now(timezone.utc))
         self.assertEqual(self.store.mark_running_errors("server restarted"), 1)
@@ -391,6 +403,373 @@ class TopicTests(unittest.TestCase):
         self.assertEqual(html.count("thread=topic:action:"), 1)
         self.assertEqual(html.count("thread=idea:20260101T000000-123456"), 1)
         self.assertNotIn("Discuss", render.digest_body_html(digest, meta))
+
+
+class RelevanceTests(unittest.TestCase):
+    def setUp(self):
+        from monitor import config as config_mod
+
+        self.cfg = config_mod.Config(config_mod.deep_merge(config_mod.DEFAULTS, {}), pathlib.Path("."))
+        self.now = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+
+    def test_dormant_and_already_reported_is_silent(self):
+        verdict = relevance.judge(
+            self.cfg, kind="needs_you", title="PR #44 waiting", why="review requested",
+            idle_days=44, seen=3, now=self.now,
+        )
+        self.assertEqual(verdict["action"], "drop")
+        self.assertIn("already reported", verdict["reason"])
+
+    def test_dormant_first_time_is_one_decision_prompt(self):
+        verdict = relevance.judge(
+            self.cfg, kind="needs_you", title="PR #44", idle_days=44, seen=1, now=self.now
+        )
+        self.assertEqual(verdict["action"], "tell_once")
+        self.assertEqual(verdict["band"], "parked")
+
+    def test_failing_checks_on_my_pr_is_now(self):
+        verdict = relevance.judge(
+            self.cfg, kind="needs_you", title="my PR", idle_days=1, seen=5,
+            failing_checks=True, now=self.now,
+        )
+        self.assertEqual(verdict["band"], "now")
+        self.assertEqual(verdict["action"], "tell")
+
+    def test_closed_item_is_dropped(self):
+        verdict = relevance.judge(
+            self.cfg, kind="needs_you", title="x", item_state="merged", now=self.now
+        )
+        self.assertEqual(verdict["action"], "drop")
+
+    def test_briefing_keeps_at_most_one_parked_line(self):
+        candidates = [
+            {"title": f"dormant {i}", "kind": "needs_you", "idle_days": 60 + i, "seen_count": 1}
+            for i in range(4)
+        ]
+        kept = relevance.for_briefing(self.cfg, candidates)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["judgement"]["band"], "parked")
+
+    def test_briefing_orders_by_score(self):
+        candidates = [
+            {"title": "old", "kind": "needs_you", "idle_days": 5, "seen_count": 9},
+            {"title": "urgent", "kind": "needs_you", "idle_days": 1, "seen_count": 1,
+             "failing_checks": True},
+        ]
+        kept = relevance.for_briefing(self.cfg, candidates)
+        self.assertEqual(kept[0]["title"], "urgent")
+
+    def test_transitions_only_report_escalations(self):
+        cfg = self.cfg
+        current = relevance.rank(
+            cfg,
+            [{"fingerprint": "a", "title": "fails", "kind": "needs_you", "idle_days": 1,
+              "failing_checks": True}],
+            self.now,
+        )
+        moved = relevance.transitions(cfg, {"a": {"band": "now"}}, current)
+        self.assertEqual(moved, [])
+        moved = relevance.transitions(cfg, {"a": {"band": "later"}}, current)
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(moved[0]["moved_from"], "later")
+
+
+class VoiceTests(unittest.TestCase):
+    def _cfg(self, style="dry"):
+        from monitor import config as config_mod
+
+        return config_mod.Config(
+            config_mod.deep_merge(config_mod.DEFAULTS, {"voice": {"style": style}}),
+            pathlib.Path("."),
+        )
+
+    def test_dormant_line_is_dry_and_names_the_days(self):
+        cfg = self._cfg()
+        line = voice.line(cfg, "dormant_once", datetime(2026, 12, 10), title="PR #44", days=44)
+        self.assertIn("44", line)
+        self.assertNotIn("!", line)
+
+    def test_plural_never_says_one_steps(self):
+        self.assertEqual(voice.plural(1, "step"), "1 step")
+        self.assertEqual(voice.plural(4, "step"), "4 steps")
+
+    def test_voice_can_be_switched_off(self):
+        self.assertEqual(voice.line(self._cfg("off"), "all_clear"), "")
+
+    def test_rotation_is_stable_within_a_day(self):
+        cfg = self._cfg()
+        when = datetime(2026, 12, 10)
+        self.assertEqual(voice.line(cfg, "all_clear", when), voice.line(cfg, "all_clear", when))
+
+
+class LaggingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.store = store.Store(self.root / "store")
+        from monitor import config as config_mod
+
+        self.cfg = config_mod.Config(
+            config_mod.deep_merge(
+                config_mod.DEFAULTS,
+                {"projects": [{"key": "talk", "name": "Talk", "path": str(self.root / "talk"),
+                               "deadline": "2026-12-20"}]},
+            ),
+            self.root,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_project_with_deadline_and_no_movement_is_at_risk(self):
+        talk = self.root / "talk"
+        talk.mkdir()
+        (talk / "PLAN.md").write_text("- [x] scope\n- [ ] images\n- [ ] slides\n", encoding="utf-8")
+        report = lagging.assess(self.cfg, self.store, datetime(2026, 12, 10, tzinfo=timezone.utc))
+        row = report["projects"][0]
+        self.assertEqual(row["status"], "at_risk")
+        self.assertEqual(row["open_steps"], 2)
+        self.assertGreater(report["score"], 0)
+
+    def test_ancient_prs_do_not_count_as_lagging(self):
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        self.store.record_items(
+            [{
+                "key": "acme/x#1", "repo": "acme/x", "kind": "pr", "number": 1,
+                "title": "old", "url": "https://x", "state": "open",
+                "updated_at": "2025-01-01T00:00:00Z", "involvement": ["author"],
+            }],
+            now,
+        )
+        report = lagging.assess(self.cfg, self.store, now)
+        self.assertEqual(report["mine_waiting"], [])
+        self.assertEqual(len(report["abandoned"]), 1)
+
+    def test_recent_pr_waiting_on_me_counts(self):
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        self.store.record_items(
+            [{
+                "key": "acme/x#2", "repo": "acme/x", "kind": "pr", "number": 2,
+                "title": "mine", "url": "https://x", "state": "open",
+                "updated_at": "2026-12-02T00:00:00Z", "involvement": ["author"],
+                "idle_days": 8,
+            }],
+            now,
+        )
+        report = lagging.assess(self.cfg, self.store, now)
+        self.assertEqual(len(report["mine_waiting"]), 1)
+
+
+class AlertLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = store.Store(pathlib.Path(self.tmp.name) / "store")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_alert_resolves_when_its_item_closes(self):
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        self.store.record_items(
+            [{
+                "key": "acme/x#3", "repo": "acme/x", "kind": "pr", "number": 3,
+                "title": "t", "url": "https://x", "state": "open",
+                "updated_at": "2026-12-09T00:00:00Z", "involvement": ["review requested"],
+            }],
+            now,
+        )
+        created = self.store.record_alerts(
+            [{"title": "review #3", "why": "w", "link": "https://x", "item_key": "acme/x#3"}], [], {}
+        )
+        alert_id = created["needs_you"][0]["id"]
+        self.assertEqual(self.store.alert(alert_id)["status"], "open")
+        self.store.record_items(
+            [{
+                "key": "acme/x#3", "repo": "acme/x", "kind": "pr", "number": 3,
+                "title": "t", "url": "https://x", "state": "merged",
+                "updated_at": "2026-12-10T00:00:00Z", "involvement": ["review requested"],
+            }],
+            now,
+        )
+        self.store.resolve_alerts(now)
+        self.assertEqual(self.store.alert(alert_id)["status"], "resolved")
+
+    def test_repeat_alert_for_same_item_reuses_record(self):
+        first = self.store.record_alerts(
+            [{"title": "Review PR #9", "why": "", "link": "https://x", "item_key": "acme/x#9"}], [], {}
+        )
+        second = self.store.record_alerts(
+            [{"title": "PR #9 needs your review", "why": "", "link": "https://x", "item_key": "acme/x#9"}], [], {}
+        )
+        self.assertEqual(first["needs_you"][0]["id"], second["needs_you"][0]["id"])
+        self.assertEqual(len(self.store.alerts()), 1)
+
+    def test_unseen_alerts_expire(self):
+        created = self.store.record_alerts(
+            [{"title": "forgotten", "why": "", "link": "", "item_key": ""}], [], {}
+        )
+        alert_id = created["needs_you"][0]["id"]
+        record = self.store.alert(alert_id)
+        record["last_seen"] = "2026-01-01T00:00:00+00:00"
+        (self.store.alerts_dir / f"{alert_id}.json").write_text(__import__("json").dumps(record))
+        self.store.resolve_alerts(datetime(2026, 12, 10, tzinfo=timezone.utc))
+        self.assertEqual(self.store.alert(alert_id)["status"], "expired")
+
+
+class JudgeNeedsTests(unittest.TestCase):
+    """The briefing filter: stale repeats never reach the page."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = store.Store(pathlib.Path(self.tmp.name) / "store")
+        from monitor import config as config_mod
+
+        self.cfg = config_mod.Config(config_mod.deep_merge(config_mod.DEFAULTS, {}), pathlib.Path("."))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_reworded_repeat_of_a_shown_item_is_held_back(self):
+        from monitor import pipeline
+
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        self.store.record_items(
+            [{
+                "key": "acme/x#6", "repo": "acme/x", "kind": "pr", "number": 6,
+                "title": "old", "url": "https://github.com/acme/x/pull/6", "state": "open",
+                "updated_at": "2026-10-27T00:00:00Z", "involvement": ["author"], "idle_days": 44,
+            }],
+            now,
+        )
+        self.store.mark_shown(["acme/x#6"], now)  # already appeared in a briefing
+        briefing = {
+            "needs_you": [
+                {"title": "PR #6 is still waiting", "why": "idle", "link": "https://github.com/acme/x/pull/6"},
+            ]
+        }
+        out = pipeline._judge_needs(self.cfg, self.store, briefing, now, lambda *_: None)
+        self.assertEqual(out["needs_you"], [])
+
+    def test_dormant_repeat_is_held_back(self):
+        from monitor import pipeline
+
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        self.store.record_items(
+            [{
+                "key": "acme/x#5", "repo": "acme/x", "kind": "pr", "number": 5,
+                "title": "old", "url": "https://github.com/acme/x/pull/5", "state": "open",
+                "updated_at": "2026-10-27T00:00:00Z", "involvement": ["author"], "idle_days": 44,
+            }],
+            now,
+        )
+        for _ in range(2):  # reported on a previous run
+            self.store.record_alerts(
+                [{"title": "PR #5 is waiting", "why": "", "link": "https://github.com/acme/x/pull/5",
+                  "item_key": "acme/x#5"}],
+                [],
+                {},
+            )
+        briefing = {
+            "needs_you": [
+                {"title": "PR #5 is waiting", "why": "idle", "link": "https://github.com/acme/x/pull/5"},
+                {"title": "A fresh blocker", "why": "checks failing", "link": "https://github.com/acme/x/pull/5"},
+            ]
+        }
+        out = pipeline._judge_needs(self.cfg, self.store, briefing, now, lambda *_: None)
+        titles = [row["title"] for row in out["needs_you"]]
+        self.assertNotIn("PR #5 is waiting", titles)
+        self.assertEqual(len(titles), 1)
+
+
+class NoteworthyTests(unittest.TestCase):
+    def setUp(self):
+        from monitor import config as config_mod
+
+        self.cfg = config_mod.Config(config_mod.deep_merge(config_mod.DEFAULTS, {}), pathlib.Path("."))
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = store.Store(pathlib.Path(self.tmp.name) / "store")
+        self.now = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _lag(self, **overrides):
+        base = {
+            "projects": [],
+            "behind": [],
+            "failing": [],
+            "reviews_owed": [],
+            "mine_waiting": [],
+            "abandoned": [],
+            "score": 0,
+        }
+        base.update(overrides)
+        return base
+
+    def test_quiet_world_produces_no_candidates(self):
+        self.assertEqual(noteworthy.evaluate(self.cfg, self._lag(), self.now, {}), [])
+
+    def test_deadline_crossing_is_noteworthy_once(self):
+        lag = self._lag(projects=[{"key": "lora", "project": "Lóra", "days_left": 13,
+                                   "open_steps": 3, "idle_days": 2}])
+        first = noteworthy.evaluate(self.cfg, lag, self.now, {})
+        self.assertEqual(len(first), 1)
+        self.assertIn("Lóra", first[0]["message"])
+        marked = {first[0]["key"]: self.now.strftime("%Y-%m-%d")}
+        self.assertEqual(noteworthy.evaluate(self.cfg, lag, self.now, marked), [])
+
+    def test_checks_failing_beats_everything(self):
+        lag = self._lag(
+            failing=[{"key": "acme/x#1", "title": "my PR"}],
+            projects=[{"key": "lora", "project": "Lóra", "days_left": 5, "open_steps": 1, "idle_days": 1}],
+        )
+        first = noteworthy.evaluate(self.cfg, lag, self.now, {})
+        self.assertEqual(first[0]["severity"], 3)
+        self.assertIn("my PR", first[0]["message"])
+
+    def test_rate_limit_needs_a_gap(self):
+        candidates = [{"key": "k", "severity": 2, "title": "t", "message": "m"}]
+        self.store.set_state("notified", {"last_at": (self.now - timedelta(minutes=5)).isoformat(),
+                                          "marks": {}, "counts": {}})
+        decision = noteworthy.gate(self.cfg, self.store, candidates, self.now)
+        self.assertFalse(decision["send"])
+        self.assertIn("min ago", decision["reason"])
+
+    def test_severity_three_ignores_the_gap(self):
+        candidates = [{"key": "k", "severity": 3, "title": "t", "message": "m"}]
+        self.store.set_state("notified", {"last_at": (self.now - timedelta(minutes=5)).isoformat(),
+                                          "marks": {}, "counts": {}})
+        self.assertTrue(noteworthy.gate(self.cfg, self.store, candidates, self.now)["send"])
+
+    def test_daily_cap(self):
+        today = self.now.strftime("%Y-%m-%d")
+        self.store.set_state(
+            "notified",
+            {"last_at": (self.now - timedelta(hours=5)).isoformat(), "marks": {},
+             "counts": {today: 4}},
+        )
+        candidates = [{"key": "k", "severity": 3, "title": "t", "message": "m"}]
+        decision = noteworthy.gate(self.cfg, self.store, candidates, self.now)
+        self.assertFalse(decision["send"])
+        self.assertIn("cap", decision["reason"])
+
+    def test_recording_marks_the_day(self):
+        items = [{"key": "deadline:lora:14", "severity": 2}]
+        noteworthy.record(self.store, items, self.now)
+        history = self.store.get_state("notified")
+        self.assertEqual(history["marks"]["deadline:lora:14"], self.now.strftime("%Y-%m-%d"))
+        self.assertEqual(history["counts"][self.now.strftime("%Y-%m-%d")], 1)
+
+
+class QuietHoursTests(unittest.TestCase):
+    def test_night_and_weekend_are_quiet(self):
+        hours = {"start": 7, "end": 20, "weekdays_only": True}
+        self.assertTrue(notify.in_quiet_hours(datetime(2026, 12, 10, 3), hours))
+        self.assertFalse(notify.in_quiet_hours(datetime(2026, 12, 10, 9), hours))
+        self.assertTrue(notify.in_quiet_hours(datetime(2026, 12, 12, 9), hours))  # Saturday
+
+    def test_no_config_means_always_awake(self):
+        self.assertFalse(notify.in_quiet_hours(datetime(2026, 12, 10, 3), {}))
 
 
 class ProjectTests(unittest.TestCase):

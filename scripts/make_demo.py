@@ -253,6 +253,29 @@ def main() -> None:
         finished_at=(previous + timedelta(seconds=9.2)).isoformat(),
     )
     state.set_state("last_success_at", now.isoformat())
+    state.set_state("last_watch_at", now.isoformat())
+    state.set_state(
+        "lagging",
+        {
+            "at": now.isoformat(),
+            "score": 2,
+            "projects": [
+                {"project": "Orbit billing", "key": "orbit", "status": "on_track", "days_left": None, "open_steps": 0, "idle_days": 0},
+                {"project": "Pixel Picker", "key": "picker", "status": "at_risk", "days_left": 9, "open_steps": 1, "idle_days": 1},
+                {"project": "Conference talk", "key": "talk", "status": "behind", "days_left": 20, "open_steps": 4, "idle_days": 3},
+            ],
+            "behind": [
+                {"project": "Conference talk", "key": "talk", "status": "behind", "days_left": 20, "open_steps": 4, "idle_days": 3},
+                {"project": "Pixel Picker", "key": "picker", "status": "at_risk", "days_left": 9, "open_steps": 1, "idle_days": 1},
+            ],
+            "mine_waiting": [],
+            "reviews_owed": [
+                {"key": "acme/ledger#233", "idle_days": 12, "title": "acme/ledger #233 duplicate entries"}
+            ],
+            "failing": [],
+            "abandoned": [],
+        },
+    )
 
     state.add_note("Focus on the billing sync until the refactor lands.", source="demo")
     thread = "general"

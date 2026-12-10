@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import chat, pipeline, render, store
+from . import chat, lagging, pipeline, render, store, watch
 
 STATE = {
     "running": False,
@@ -154,6 +154,8 @@ class Handler(BaseHTTPRequestHandler):
                         "store": str(state.root),
                     }
                 )
+            if path == "/api/watch":
+                return self._json(watch.stored(CFG))
             if path == "/api/run":
                 return self._json(_run_status())
             if path == "/api/chat":
@@ -205,9 +207,14 @@ class Handler(BaseHTTPRequestHandler):
                         f'<strong style="color:#b91c1c">Last run failed.</strong> '
                         f'<span class="muted">{render.esc(STATE["error"])}</span>'
                     )
+                lag = watch.stored(CFG)
                 return self._html(
                     render.latest_page(
-                        payload, run, banner=banner, reload_minutes=_reload_minutes()
+                        payload,
+                        run,
+                        banner=banner,
+                        reload_minutes=_reload_minutes(),
+                        lagging=lag,
                     )
                 )
             return self._html(render.message_page("Not found", "No such page."), 404)
